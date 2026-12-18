@@ -12,18 +12,18 @@ const otherFixture=readFileSync(path.join(base,'dist/assets/b.png')).toString('b
 const reply=message=>({ok:true,json:async()=>({choices:[{message}],usage:{total_tokens:10}})});
 let nextPort=4400;
 
-async function scenario({count,requestedCount=count,failAt,transportFailAt,continueRemaining=false,reserveFen,foreignRef=false,preSpendFen=0,imageDelays=[],text}){
+async function scenario({count,requestedCount=count,failAt,transportFailAt,continueRemaining=false,reserveFen,foreignRef=false,preSpendFen=0,imageDelays=[],text,deliverySpec=null}){
  const dir=mkdtempSync(path.join(os.tmpdir(),'forma-plan-'));
  if(preSpendFen)writeFileSync(path.join(dir,'budget.json'),JSON.stringify([{id:'old',jobId:'old',fen:preSpendFen,status:'estimated'}]));
  let imageCalls=0,imageInFlight=0,maxImageInFlight=0,foreignId=null;const requests=[];
  const fetcher=async(url,opt)=>{
   const body=JSON.parse(opt.body);requests.push({url,body});
   if(url.includes('bigmodel')){
-   if(!body.tools)return reply({content:JSON.stringify({mode:'images',items:Array.from({length:count},(_,index)=>({purpose:`第 ${index+1} 张 · ${['主图','卖点','功能','场景'][index%4]}`,sellingPoint:`卖点 ${index+1}`,visualDirection:'干净的电商摄影',referenceIds:foreignId?[foreignId]:[]}))})});
+   if(!body.tools)return reply({content:JSON.stringify({mode:'images',deliverySpec,items:Array.from({length:count},(_,index)=>({purpose:`第 ${index+1} 张 · ${['主图','卖点','功能','场景'][index%4]}`,sellingPoint:`卖点 ${index+1}`,designIntent:`向买家解释第 ${index+1} 张的用途`,copyDirection:index?'根据可见特征设计短文案':'完整展示商品，可无字',visualDirection:'干净的电商摄影',referenceIds:foreignId?[foreignId]:[]}))})});
    const toolMessages=body.messages.filter(m=>m.role==='tool');
    if(toolMessages.length)return reply({content:'这一张已完成。'});
    const context=JSON.parse(body.messages.findLast(m=>m.role==='user').content[0].text.split('\n用户需求：')[0]);
-   return reply({tool_calls:[{id:'image',function:{name:'create_image',arguments:JSON.stringify({title:context.planItem.purpose,prompt:`设计 ${context.planItem.purpose}`,reference_ids:context.selection,text_mode:'none',text_content:[]})}}]});
+   return reply({tool_calls:[{id:'image',function:{name:'create_image',arguments:JSON.stringify({title:context.planItem.purpose,prompt:`设计 ${context.planItem.purpose}`,reference_ids:context.selection,text_mode:'none',text_content:[],...(deliverySpec?.aspectRatio?{aspect_ratio:deliverySpec.aspectRatio}:{})})}}]});
   }
   imageCalls++;const callNumber=imageCalls;imageInFlight++;maxImageInFlight=Math.max(maxImageInFlight,imageInFlight);
   if(imageDelays[callNumber-1])await new Promise(resolve=>setTimeout(resolve,imageDelays[callNumber-1]));
@@ -82,6 +82,23 @@ test('两张并发生成，后完成的首图仍按计划顺序放到画布',asy
  assert.equal(job.status,'completed');assert.equal(imageCalls,4);assert.equal(maxImageInFlight,2);
  assert.deepEqual(state.project.assets.map(asset=>asset.source.planOrder),[1,2,3,4]);
  assert.deepEqual(state.project.assets.map(asset=>asset.x),[80,510,940,1370]);
+});
+
+test('Planning 的整套画幅和逐张设计意图传给执行 Agent，并锁定四张为同一比例',async()=>{
+ const {state,requests}=await scenario({count:4,deliverySpec:{platform:'通用中文电商',imageType:'主图套图',aspectRatio:'1:1'}});
+ const plan=state.project.jobs.at(-1).plan;
+ assert.equal(plan.deliverySpec.aspectRatio,'1:1');
+ assert.ok(plan.items.every(item=>item.aspectRatio==='1:1'&&item.designIntent&&item.copyDirection));
+ const calls=requests.filter(request=>request.url.includes('bigmodel')&&request.body.tools);
+ assert.equal(calls.length,2);
+ for(const call of calls){
+  const imageTool=call.body.tools.find(tool=>tool.function.name==='create_image');
+  assert.deepEqual(imageTool.function.parameters.properties.aspect_ratio.enum,['1:1']);
+  assert.ok(imageTool.function.parameters.required.includes('aspect_ratio'));
+  const content=call.body.messages.findLast(message=>message.role==='user').content[0].text;
+  assert.match(content,/设计意图：向买家解释/);
+  assert.match(content,/文字方向：/);
+ }
 });
 
 test('要求下一张参考上一张结果时仍逐张执行',async()=>{
