@@ -112,3 +112,24 @@ test('ID 被误填为提示词时先纠正；正确指令用方图尺寸发送�
   assert.equal(trace.find(entry=>entry.stage==='seedream_request')?.referenceImageCount,1);
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
+
+test('保留原图文字的改图遗漏 text_content 时修正参数后才调用生图',async()=>{
+ const dir=mkdtempSync(path.join(os.tmpdir(),'forma-preserve-copy-'));
+ try{
+  mkdirSync(path.join(dir,'media'));writeFileSync(path.join(dir,sourceUrl.slice(1)),source);
+  const project={id:'project',brief:'',messages:[],uploads:[],assets:[{id:assetId,title:'杯子原图',versions:[{image:sourceUrl,layer:{text:''}}],source:{referenceIds:[]}}],jobs:[],creativeTasks:[]};
+  const item={id:'item',order:1,purpose:'杯内加入七成水',targetAssetId:assetId,referenceIds:[]};
+  const job={id:'job',text:'只在杯内加入七成水，原图文字和背景不变',selection:[assetId],usage:[],planItem:item,routingDecision:{stage:'execute',operation:'edit',allowedEffects:['read','paid_image','asset_write']}};
+  let glmCalls=0,imageCalls=0;
+  const fetcher=async(url,options)=>{
+   const body=JSON.parse(options.body);
+   if(url.includes('volces')){imageCalls++;assert.match(body.prompt,/保留原图已有的全部设计文字/);return {ok:true,status:200,json:async()=>({data:[{b64_json:source.toString('base64')}]})}}
+   glmCalls++;
+   const args={asset_id:assetId,prompt:'只在杯内加入七成水，其他画面和文字不变',reference_ids:[],text_mode:glmCalls===1?'model_render':'preserve'};
+   if(glmCalls===2)assert.ok(body.messages.some(message=>message.role==='tool'&&message.content.includes('未明确文字生成方式')));
+   return {ok:true,status:200,json:async()=>({choices:[{message:{tool_calls:[{id:'edit-'+glmCalls,function:{name:'edit_image',arguments:JSON.stringify(args)}}]}}],usage:{}})};
+  };
+  await runAgent({project,job,env:{ZHIPU_API_KEY:'mock',ARK_API_KEY:'mock'},budget:new Budget(path.join(dir,'budget.json'),1000),dataDir:dir,emit:()=>{},persist:()=>{},fetcher});
+  assert.equal(glmCalls,2);assert.equal(imageCalls,1);assert.equal(project.assets.at(-1).source.textIntent.mode,'preserve');
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});

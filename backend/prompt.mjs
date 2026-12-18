@@ -8,6 +8,7 @@ export function buildImagePrompt({modelPrompt,productIdentity='',textIntent=null
  const identity=clean(productIdentity);
  const sections=[prompt];
  if(textIntent?.mode==='model_render')sections.push('Agent 指定的图片文字与排版（请逐字呈现，勿自行改写）：\n'+textIntent.content.map(({role,text,layout})=>`${role}「${text}」：${layout}`).join('\n'));
+ else if(textIntent?.mode==='preserve')sections.push('保留原图已有的全部设计文字，包括原句、字形、字号、颜色、排版和位置；不要重写、删除或新增文字。');
  else if(textIntent?.mode==='none')sections.push('本张无额外设计文字；保留商品本身已有的标签文字，不凭空增加标题、卖点或价格。');
  if(identity)sections.push(`必须保持的产品外观事实：${identity}`);
  const finalPrompt=sections.join('\n\n');

@@ -39,6 +39,14 @@ test('无字模式漏传空文案数组时按无字处理，有字模式仍须�
  assert.throws(()=>validateImageTextArgs({text_mode:'none',text_content:[{role:'标题',text:'新品',layout:'左上'}]}),/不能同时提供图片文案/);
 });
 
+test('修改已有作品可明确保留原图设计文字，缺少重绘文案时先要求修正',()=>{
+ const preserved=validateImageTextArgs({text_mode:'preserve'},{allowPreserve:true});
+ assert.deepEqual(preserved,{mode:'preserve',content:[]});
+ assert.match(buildImagePrompt({modelPrompt:'只把杯中水位改为七成',textIntent:preserved}),/保留原图已有的全部设计文字/);
+ assert.throws(()=>validateImageTextArgs({text_mode:'preserve'}),/新建图片不能使用/);
+ assert.throws(()=>validateImageTextArgs({text_mode:'model_render'}),error=>error.code==='IMAGE_PROMPT_INVALID');
+});
+
 test('已选方案的讨论稿不注入 Seedream，Agent 文案与构图保持原样',async()=>{
  const dir=mkdtempSync(path.join(os.tmpdir(),'forma-image-handoff-'));
  try{
