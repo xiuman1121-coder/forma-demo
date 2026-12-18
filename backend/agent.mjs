@@ -106,7 +106,7 @@ export async function runAgent({project,job,contextSnapshot=null,env,budget,data
   const model='glm-5.3-flash';
   trace('agent_request',{planItemId:job.planItem?.id||null,step,model,messages,availableTools:availableTools.map(t=>t.function.name),toolChoice:'auto',maxTokens:8192,reasoningEffort:'low'});
   const request=()=>fetcher('https://open.bigmodel.cn/api/paas/v4/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${env.ZHIPU_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({model,messages,tools:availableTools,tool_choice:'auto',max_tokens:8192,reasoning_effort:'low',thinking:{type:'enabled',clear_thinking:false},stream:false}),signal:requestSignal(180000)});
-  const reservation=budget.reserve(job.id,5,job.taskLimitFen??Infinity);
+  const reservation=budget.reserve(job.id,5);
   let response;
   try{response=await request();check();budget.finish(reservation,response.ok?'estimated':'uncertain')}
   catch(error){budget.finish(reservation,'uncertain');throw error}
@@ -203,7 +203,7 @@ export async function runAgent({project,job,contextSnapshot=null,env,budget,data
      const validReferenceIds=referenceIds;
      const inputRefs=validReferenceIds.map(id=>{const r=refs.find(r=>r.id===id);if(!r||r.kind==='document'||!effectiveSelection.includes(id))throw Error('请使用本轮已提供的真实参考素材 ID');return r.url}).map(fileData);
      if(target)inputRefs.unshift(fileData(target.versions.at(-1).image));
-     check();const priceFen=imageReserveFen(env),reservation=budget.reserve(job.id,priceFen,job.taskLimitFen??Infinity);try{audit('image_request',{planItemId:job.planItem?.id||null,tool:name,model:IMAGE_MODEL,prompt:args.prompt,targetAssetId:target?.id||null,referenceIds:validReferenceIds,referenceImageCount:inputRefs.length,reserveFen:priceFen})}catch(error){budget.finish(reservation,'released');throw error}imageAttempted=true;persist();emit('generating',`正在生成一张图片 · 按当前公开单价预留 ¥${(priceFen/100).toFixed(2)}`);
+     check();const priceFen=imageReserveFen(env),reservation=budget.reserve(job.id,priceFen);try{audit('image_request',{planItemId:job.planItem?.id||null,tool:name,model:IMAGE_MODEL,prompt:args.prompt,targetAssetId:target?.id||null,referenceIds:validReferenceIds,referenceImageCount:inputRefs.length,reserveFen:priceFen})}catch(error){budget.finish(reservation,'released');throw error}imageAttempted=true;persist();emit('generating',`正在生成一张图片 · 按当前公开单价预留 ¥${(priceFen/100).toFixed(2)}`);
      const imageSize=finalSize?.size||'2K';
      trace('seedream_request',{planItemId:job.planItem?.id||null,tool:name,model:IMAGE_MODEL,prompt:args.prompt,textMode:textIntent.mode,textContent:textIntent.content,aspectRatio:finalSize?.ratio||'auto',size:imageSize,responseFormat:'b64_json',stream:false,watermark:false,referenceIds:validReferenceIds,referenceImageCount:inputRefs.length,targetAssetId:target?.id||null,reserveFen:priceFen});
      try{

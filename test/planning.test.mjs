@@ -58,16 +58,27 @@ test('规划器多规划一张时在任何付费生图前失败，避免用户�
  assert.equal(imageCalls,0);
 });
 
-test('多图交付完整规划五张，单轮只执行四张，剩余计划保留且视觉质量未验收',async()=>{
+test('多图交付五张时同轮全部完成，视觉质量仍待验收',async()=>{
  const {state,imageCalls,requests,id}=await scenario({count:5});const job=state.project.jobs.at(-1);
- assert.equal(job.status,'partial');assert.equal(job.plan.version,1);assert.equal(job.plan.items.length,5);
- assert.deepEqual(job.plan.items.map(i=>i.status),['completed','completed','completed','completed','pending']);
- assert.equal(job.delivery.delivered,4);assert.equal(job.delivery.quality,'not_evaluated');assert.equal(imageCalls,4);
- assert.equal(state.project.assets.length,4);assert.ok(state.project.assets.every(a=>a.source.jobId===job.id&&a.source.referenceIds.includes(id)));
+ assert.equal(job.status,'completed');assert.equal(job.plan.version,1);assert.equal(job.plan.items.length,5);
+ assert.deepEqual(job.plan.items.map(i=>i.status),Array(5).fill('completed'));
+ assert.equal(job.delivery.delivered,5);assert.equal(job.delivery.quality,'not_evaluated');assert.equal(imageCalls,5);
+ assert.equal(state.project.assets.length,5);assert.ok(state.project.assets.every(a=>a.source.jobId===job.id&&a.source.referenceIds.includes(id)));
  assert.ok(state.project.assets.every(a=>a.versions[0].image.startsWith('/media/')));
- assert.equal(state.budget.usedFen,73);assert.ok(!JSON.stringify(job.events).includes('mock-secret'));
+ assert.equal(state.budget.usedFen,90);assert.ok(!JSON.stringify(job.events).includes('mock-secret'));
  assert.ok(!JSON.stringify(job.events).includes('base64'));
- assert.equal(requests.filter(r=>r.url.includes('volces')).length,4);
+ assert.equal(requests.filter(r=>r.url.includes('volces')).length,5);
+});
+
+test('用户明确要求八张时不被固定的四张或单轮预算截断',async()=>{
+ const {state,imageCalls}=await scenario({count:8});const job=state.project.jobs.at(-1);
+ assert.equal(job.status,'completed');assert.equal(job.delivery.delivered,8);assert.equal(imageCalls,8);
+});
+
+test('用户明确要求十张时必须规划十张，否则不发送付费请求',async()=>{
+ const {state,imageCalls}=await scenario({count:9,requestedCount:10});
+ assert.equal(state.project.jobs.at(-1).status,'failed');assert.equal(imageCalls,0);
+ assert.match(state.project.jobs.at(-1).error,/要求 10 张，规划了 9 张/);
 });
 
 test('并发中的第二张失败后保留已在途的作品，不启动第四张或自动重试',async()=>{
@@ -117,17 +128,17 @@ test('生图连接断开时记录底层错误码，已在途的另一张仍可�
  assert.ok(failure.elapsedMs>=0);
 });
 
-test('用户主动继续剩余图片时，计划升版，已完成作品保留',async()=>{
- const {state,imageCalls}=await scenario({count:5,continueRemaining:true});const [first,second]=state.project.jobs;
+test('某张图片失败后用户主动继续，计划升版且已完成作品保留',async()=>{
+ const {state,imageCalls}=await scenario({count:5,failAt:2,continueRemaining:true});const [first,second]=state.project.jobs;
  assert.equal(first.status,'partial');assert.equal(second.status,'completed');assert.equal(second.plan.version,2);assert.equal(second.plan.revisionOf,first.id);
  assert.equal(second.plan.items.filter(i=>i.status==='completed').length,5);assert.equal(second.plan.items[0].assetId,first.plan.items[0].assetId);
- assert.equal(state.project.assets.length,5);assert.equal(imageCalls,5);
+ assert.equal(state.project.assets.length,5);assert.equal(imageCalls,6);
 });
 
-test('提高供应商单张预留价后，模型调用与生图共同计费，达到 ¥0.80 任务上限后停止',async()=>{
- const {state,imageCalls}=await scenario({count:4,reserveFen:25});const job=state.project.jobs.at(-1);
+test('提高供应商预留价后仍遵守总额度，不再使用单轮 ¥0.80 上限',async()=>{
+ const {state,imageCalls}=await scenario({count:4,reserveFen:25,preSpendFen:7910});const job=state.project.jobs.at(-1);
  assert.equal(job.status,'partial');assert.equal(job.delivery.delivered,2);assert.equal(imageCalls,2);
- assert.ok(state.budget.usedFen<=80);assert.deepEqual(job.plan.items.map(i=>i.status),['completed','completed','pending','pending']);
+ assert.ok(state.budget.usedFen<=8000);assert.deepEqual(job.plan.items.map(i=>i.status),['completed','completed','pending','pending']);
 });
 
 test('规划器返回本轮未选的项目图片 ID 时，执行层剔除该素材',async()=>{
