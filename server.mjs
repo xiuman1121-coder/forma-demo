@@ -21,11 +21,11 @@ const loginAttempts=new Map();
 const state=readJSON(path.join(dataDir,'project.json'),{brief:'',messages:[],uploads:[],assets:[],jobs:[]});
 ensureCreativeTasks(state);
 for(const job of state.jobs)if(job.status==='running'||job.status==='pending'&&!job.finishedAt){for(const item of job.plan?.items||[])if(item.status==='running')item.status='pending';job.delivery=deliveryStatus(job);job.status=job.delivery.delivered?'partial':'failed';job.error='服务重启，任务已停止。不会自动重试。';const task=state.creativeTasks.find(item=>item.id===job.creativeTaskId);if(task)task.status=job.status;if(job.pendingActionId){const {action}=resolvePendingAction(state,job.pendingActionId);if(action)transitionPendingAction(action,'failed',job.id,{reason:'server_restarted'})}}
-state.id ||= randomUUID();state.archived ||= [];state.trash ||= [];
+state.id ||= randomUUID();state.archived ||= [];state.trash ||= [];state.removedAssets ||= [];
 const persist=()=>writeJSON(path.join(dataDir,'project.json'),state);persist();
 const timestamp=value=>{const parsed=Date.parse(value||'');return Number.isFinite(parsed)?parsed:0};
 const lastConversationAt=project=>(project.jobs||[]).reduce((latest,job)=>Math.max(latest,timestamp(job.startedAt)),timestamp(project.createdAt));
-const snapshot=()=>({project:Object.fromEntries(Object.entries(state).filter(([k])=>k!=='archived'&&k!=='trash')),projects:[state,...state.archived].filter(p=>p.messages?.length||p.uploads?.length||p.assets?.length).sort((a,b)=>lastConversationAt(b)-lastConversationAt(a)||a.id.localeCompare(b.id)).map(p=>({id:p.id,title:p.title||'未命名项目',cover:p.assets?.at(-1)?.versions.at(-1)?.image||p.uploads?.[0]?.url,createdAt:p.createdAt||p.jobs?.[0]?.startedAt||p.assets?.[0]?.versions?.[0]?.at||null})),budget:budget.snapshot(),configured:{brain:!!env.ZHIPU_API_KEY,image:!!env.ARK_API_KEY}});
+const snapshot=()=>({project:Object.fromEntries(Object.entries(state).filter(([k])=>!['archived','trash','removedAssets'].includes(k))),projects:[state,...state.archived].filter(p=>p.messages?.length||p.uploads?.length||p.assets?.length).sort((a,b)=>lastConversationAt(b)-lastConversationAt(a)||a.id.localeCompare(b.id)).map(p=>({id:p.id,title:p.title||'未命名项目',cover:p.assets?.at(-1)?.versions.at(-1)?.image||p.uploads?.[0]?.url,createdAt:p.createdAt||p.jobs?.[0]?.startedAt||p.assets?.[0]?.versions?.[0]?.at||null})),undoAssetsAvailable:!!state.removedAssets?.length,budget:budget.snapshot(),configured:{brain:!!env.ZHIPU_API_KEY,image:!!env.ARK_API_KEY}});
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.zip':'application/zip'};
 async function body(req){let data='';for await(const chunk of req){data+=chunk;if(data.length>32*1024*1024)throw Error('文件过大，图片请小于 8 MB')}let parsed;try{parsed=JSON.parse(data||'{}')}catch{throw Error('请求 JSON 格式无效')}if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error('请求 JSON 必须是对象');return parsed}
 async function rawBody(req,limit){const chunks=[];let length=0;for await(const chunk of req){length+=chunk.length;if(length>limit)throw Error('图片请小于 8 MB');chunks.push(chunk)}return Buffer.concat(chunks,length)}
@@ -89,10 +89,10 @@ return http.createServer(async(req,res)=>{
     if(p==='/api/open'&&b.id===state.id)return json(200,snapshot());
     if(active)return json(409,{error:'请先等待当前创作完成'});
     const {archived,trash,...current}=state;
-    const target=p==='/api/new'?{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null}:archived.find(a=>a.id===b.id);
+    const target=p==='/api/new'?{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[]}:archived.find(a=>a.id===b.id);
     if(!target)throw Error('项目不存在');
     const rest=archived.filter(a=>a.id!==target.id);if(current.messages.length||current.uploads.length||current.assets.length)rest.unshift(current);
-    Object.assign(state,{creativeTasks:[],activeCreativeTaskId:null},target,{archived:rest,trash});ensureCreativeTasks(state);persist();return json(200,snapshot());
+    Object.assign(state,{creativeTasks:[],activeCreativeTaskId:null,removedAssets:[]},target,{archived:rest,trash});ensureCreativeTasks(state);persist();return json(200,snapshot());
    }
    if(p==='/api/delete'){
     if(active)return json(409,{error:'请先等待当前创作完成'});
@@ -100,13 +100,30 @@ return http.createServer(async(req,res)=>{
     const {archived:discardArchived,trash:discardTrash,...current}=state;
     const target=b.id===state.id?current:state.archived.find(a=>a.id===b.id);
     if(!target)return json(404,{error:'项目不存在'});
-    const next=b.id===state.id?(archived.shift()||{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null}):current;
+    const next=b.id===state.id?(archived.shift()||{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[]}):current;
     state.trash.unshift({...structuredClone(target),deletedAt:new Date().toISOString()});
-    Object.assign(state,{creativeTasks:[],activeCreativeTaskId:null},next,{archived,trash:state.trash});ensureCreativeTasks(state);persist();return json(200,{...snapshot(),deletedProjectId:b.id});
+    Object.assign(state,{creativeTasks:[],activeCreativeTaskId:null,removedAssets:[]},next,{archived,trash:state.trash});ensureCreativeTasks(state);persist();return json(200,{...snapshot(),deletedProjectId:b.id});
    }
    if(p==='/api/restore'){
     const target=state.trash.find(a=>a.id===b.id);if(!target)return json(404,{error:'待恢复项目不存在'});
     state.trash=state.trash.filter(a=>a.id!==b.id);const {deletedAt,...restored}=target;state.archived.unshift(restored);persist();return json(200,snapshot());
+   }
+   if(p==='/api/remove-assets'){
+    if(active)return json(409,{error:'请等待当前创作完成后再删除作品'});
+    if(!Array.isArray(b.ids)||!b.ids.length||b.ids.length>100||new Set(b.ids).size!==b.ids.length||b.ids.some(id=>typeof id!=='string'||!state.assets.some(asset=>asset.id===id)))throw Error('所选作品无效');
+    const group=randomUUID(),chosen=new Set(b.ids);
+    state.removedAssets ||= [];
+    for(const [index,asset] of state.assets.entries())if(chosen.has(asset.id))state.removedAssets.push({group,index,asset,at:new Date().toISOString()});
+    state.assets=state.assets.filter(asset=>!chosen.has(asset.id));
+    persist();return json(200,{...snapshot(),removedGroup:group});
+   }
+   if(p==='/api/undo-assets'){
+    if(active)return json(409,{error:'请等待当前创作完成后再撤销删除'});
+    const group=state.removedAssets?.at(-1)?.group;if(!group)return json(404,{error:'没有可撤销的作品删除'});
+    const restored=state.removedAssets.filter(entry=>entry.group===group).sort((a,b)=>a.index-b.index);
+    for(const entry of restored)if(!state.assets.some(asset=>asset.id===entry.asset.id))state.assets.splice(Math.min(entry.index,state.assets.length),0,entry.asset);
+    state.removedAssets=state.removedAssets.filter(entry=>entry.group!==group);
+    persist();return json(200,{...snapshot(),restoredIds:restored.map(entry=>entry.asset.id)});
    }
    if(p==='/api/run'||p==='/api/continue-plan'){
     const previousPlan=p==='/api/continue-plan'?state.jobs.find(j=>j.id===b.jobId&&j.plan?.items?.some(i=>i.status!=='completed')):null;

@@ -10,7 +10,8 @@ import {buildContextSnapshot,resolveSnapshotReference} from './context-snapshot.
 import {clarifyPlanReference,revisionLabel,directionOptions} from './plan-reference.mjs';
 import {createPendingAction,resolvePendingAction,validatePendingAction,transitionPendingAction} from './pending-action.mjs';
 
-const IMAGE_CONCURRENCY=2;
+// Independent images share a bounded pool. Keep sequential edits at one worker.
+const IMAGE_CONCURRENCY=5;
 const trim=(value,max=160)=>String(value||'').trim().slice(0,max);
 function requestedImageCount(text){
  const match=String(text||'').match(/(?:生成|制作|设计|延展|拓展|衍生|做|出|要|需要|多|再).{0,18}?([1-9]\d*|[一二两三四五六七八九十]{1,3})\s*张/);
@@ -303,7 +304,9 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
  for(const [index,item] of plan.items.entries())item.canvasSlot ??=canvasStart+index;
  const dependsOnPriorImage=/(上一张|前一张|前一幅|前一版|上一幅|刚生成的图|先生成.{0,8}再)/;
  const independent=plan.mode==='generate'&&!dependsOnPriorImage.test(job.text)&&plan.items.every(item=>!item.targetAssetId&&!dependsOnPriorImage.test([item.purpose,item.sellingPoint,item.visualDirection,item.newComposition,item.newScene,item.newCamera].join(' '))&&item.referenceIds.every(id=>project.uploads.some(upload=>upload.id===id)||project.assets.some(asset=>asset.id===id)));
- const concurrency=independent?IMAGE_CONCURRENCY:1;
+ const configuredConcurrency=Number(env.FORMA_IMAGE_CONCURRENCY);
+ const maxConcurrency=Number.isInteger(configuredConcurrency)&&configuredConcurrency>=1?Math.min(IMAGE_CONCURRENCY,configuredConcurrency):IMAGE_CONCURRENCY;
+ const concurrency=independent?Math.min(maxConcurrency,plan.items.filter(item=>item.status!=='completed').length):1;
  trace('execution_schedule',{concurrency,independent,planned:plan.items.length});
  const imageReserved=new Set();
  const runItem=async item=>{
