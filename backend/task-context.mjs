@@ -13,7 +13,7 @@ export function ensureCreativeTasks(project){
 export function taskSnapshot(task){
  if(!task)return null;
  const designRevisions=(task.revisions||[]).filter(item=>['analysis','design'].includes(item.kind)).slice(-4);
- return {id:task.id,status:task.status,productIdentity:task.productIdentity||'',productIds:task.productIds||[],referenceIds:task.referenceIds||[],sourceIds:task.sourceIds||[],constraints:task.constraints||[],latestRevision:task.revisions?.findLast(item=>item.kind!=='readback')||null,latestDesignRevision:designRevisions.at(-1)||null,designRevisions,confirmedRevision:task.revisions?.find(item=>item.id===task.confirmedRevisionId)||null,confirmedRevisionId:task.confirmedRevisionId||null,delivered:task.delivered||[],pendingActions:(task.pendingActions||[]).filter(action=>action.status==='pending'),lastJobId:task.lastJobId||null};
+ return {id:task.id,status:task.status,productIdentity:task.productIdentity||'',productIds:task.productIds||[],referenceIds:(task.referenceIds||[]).filter(id=>!task.productIds?.includes(id)),sourceIds:task.sourceIds||[],activeRules:task.activeRules||[],constraints:task.activeRules?task.activeRules.map(r=>r.quote):task.constraints||[],latestRevision:task.revisions?.findLast(item=>item.kind!=='readback')||null,latestDesignRevision:designRevisions.at(-1)||null,designRevisions,confirmedRevision:task.revisions?.find(item=>item.id===task.confirmedRevisionId)||null,confirmedRevisionId:task.confirmedRevisionId||null,delivered:task.delivered||[],pendingActions:(task.pendingActions||[]).filter(action=>action.status==='pending'),lastJobId:task.lastJobId||null};
 }
 
 export function resolveExecutionRevision(task,{sourceRevisionId=null,sourceJobId=null}={}){
@@ -67,7 +67,7 @@ export function createCreativeTask(project,job){
 }
 
 export function recordTaskRevision(task,{job,text,kind='analysis',plan=null}={}){
- const revision={id:randomUUID(),version:(task.revisions?.at(-1)?.version||0)+1,createdAt:now(),jobId:job.id,kind,status:'draft',request:compact(job.text),content:compact(text),plan:plan?structuredClone(plan):null};
+ const revision={id:randomUUID(),version:(task.revisions?.at(-1)?.version||0)+1,createdAt:now(),jobId:job.id,kind,status:'draft',activeRules:structuredClone(task.activeRules||[]),request:compact(job.text),content:compact(text),plan:plan?structuredClone(plan):null};
  task.revisions??=[];task.revisions.push(revision);task.updatedAt=now();task.lastJobId=job.id;task.status='draft';return revision;
 }
 

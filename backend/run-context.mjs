@@ -25,7 +25,7 @@ export function materialCatalog(project) {
  return immutableCopy({
   refs,
   uploads:uploads.map(({id,label,role})=>({id,label,role:role||'reference'})),
-  assets:assets.map(a=>({id:a.id,title:a.title,versionCount:a.versions?.length,text:a.versions?.at(-1)?.layer,source:a.source||null}))
+  assets:assets.map(a=>({id:a.id,title:a.title,versionCount:a.versions?.length,visualNote:a.versions?.at(-1)?.visualNote,text:a.versions?.at(-1)?.layer,source:a.source||null}))
  });
 }
 
@@ -37,10 +37,12 @@ export function withSources(catalog, ids) {
 export function executionContext(snapshot, job, plan) {
  const revision = job.executionRevision;
  const task = revision ? {...job.taskContext,latestRevision:revision,latestDesignRevision:revision,
-  designRevisions:[revision],constraints:[],confirmedRevision:revision.status==='confirmed'?revision:null} : job.taskContext;
- const shared = immutableCopy({task,deliverySpec:plan.deliverySpec,styleAnalysis:plan.styleAnalysis,
+  designRevisions:[revision],activeRules:revision.activeRules||[],constraints:[],confirmedRevision:revision.status==='confirmed'?revision:null} : job.taskContext;
+ const shared = immutableCopy({task,memory:job.designMemory,deliverySpec:plan.deliverySpec,styleAnalysis:plan.styleAnalysis,
   materials:job.routingDecision?.materialRoles,selection:job.selection});
- const base = revision ? {...snapshot,recentTurns:[],taskCandidates:[],confirmedPlans:[]} : snapshot;
- return Object.freeze({snapshot:Object.freeze({...base,deliverySpec:shared.deliverySpec,styleAnalysis:shared.styleAnalysis,
+ // The planner has already chosen a task. Do not send competing tasks or stale rules.
+ const base = {...snapshot,taskCandidates:[],confirmedPlans:[],pendingActions:[],
+  recentTurns:revision?[]:snapshot.recentTurns};
+ return Object.freeze({snapshot:Object.freeze({...base,designMemory:shared.memory,deliverySpec:shared.deliverySpec,styleAnalysis:shared.styleAnalysis,
    materialRoles:shared.materials,executionSelection:shared.selection}),task:shared.task});
 }

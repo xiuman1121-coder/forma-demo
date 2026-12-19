@@ -124,7 +124,7 @@ return http.createServer(async(req,res)=>{
     const target=p==='/api/new'?{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:[]}:archived.find(a=>a.id===b.id);
     if(!target)throw Error('项目不存在');
     const rest=archived.filter(a=>a.id!==target.id);if(current.messages.length||current.uploads.length||current.assets.length)rest.unshift(current);
-    Object.assign(state,{creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:null,canvasRedo:[]},target,{archived:rest,trash});initCanvas();ensureCreativeTasks(state);persist();return json(200,snapshot());
+    Object.assign(state,{productProfiles:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:null,canvasRedo:[]},target,{archived:rest,trash});initCanvas();ensureCreativeTasks(state);persist();return json(200,snapshot());
    }
    if(p==='/api/delete'){
     if(active)return json(409,{error:'请先等待当前创作完成'});
@@ -134,7 +134,7 @@ return http.createServer(async(req,res)=>{
     if(!target)return json(404,{error:'项目不存在'});
     const next=b.id===state.id?(archived.shift()||{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:[]}):current;
     state.trash.unshift({...structuredClone(target),deletedAt:new Date().toISOString()});
-    Object.assign(state,{creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:null,canvasRedo:[]},next,{archived,trash:state.trash});initCanvas();ensureCreativeTasks(state);persist();return json(200,{...snapshot(),deletedProjectId:b.id});
+    Object.assign(state,{productProfiles:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:null,canvasRedo:[]},next,{archived,trash:state.trash});initCanvas();ensureCreativeTasks(state);persist();return json(200,{...snapshot(),deletedProjectId:b.id});
    }
    if(p==='/api/restore'){
     const target=state.trash.find(a=>a.id===b.id);if(!target)return json(404,{error:'待恢复项目不存在'});

@@ -1,3 +1,4 @@
+import {recentHistory} from './design-memory.mjs';
 import {canvasIndex,mentionMap} from './canvas-context.mjs';
 import {immutableCopy} from './run-context.mjs';
 import {routingTaskCandidates,taskSnapshot} from './task-context.mjs';
@@ -5,7 +6,7 @@ import {routingTaskCandidates,taskSnapshot} from './task-context.mjs';
 const short=(value,limit=3000)=>String(value||'').slice(0,limit);
 
 // One immutable set of facts for both model calls in a job. No image bytes are stored here.
-export function buildContextSnapshot(project,job,{turnLimit=6,charLimit=12000}={}){
+export function buildContextSnapshot(project,job,{turnLimit=Infinity,charLimit=12000}={}){
  const selectedIds=(job.selection||[]).filter(id=>project.uploads?.some(u=>u.id===id)||project.assets?.some(a=>a.id===id));
  const selectedMaterials=selectedIds.map(id=>{
   const upload=project.uploads?.find(u=>u.id===id);
@@ -30,17 +31,13 @@ export function buildContextSnapshot(project,job,{turnLimit=6,charLimit=12000}={
    }).filter(Boolean);
   }else if(message.role==='assistant')turn.assistantText=short(message.text);
  }
- const recentTurns=[...groups.values()].filter(t=>t.userText||t.assistantText).slice(-turnLimit);
- let remaining=charLimit;
- for(let i=recentTurns.length-1;i>=0;i--){
-  for(const key of ['assistantText','userText']){const value=recentTurns[i][key];recentTurns[i][key]=short(value,Math.max(0,remaining));remaining-=recentTurns[i][key].length}
- }
+ const {recentTurns,truncated}=recentHistory([...groups.values()].filter(t=>t.userText||t.assistantText),{turnLimit,charLimit});
  const tasks=routingTaskCandidates(project,selectedIds);
  const taskCandidates=(project.creativeTasks||[]).slice(-8).map(taskSnapshot);
  const historicalVisualIds=recentTurns.slice().reverse().flatMap(t=>t.materials||[]).filter(m=>m.kind==='upload'&&!selectedIds.includes(m.id)&&project.uploads?.some(u=>u.id===m.id&&u.kind!=='document')).slice(0,1).map(m=>m.id);
  const designReferences=(project.creativeTasks||[]).flatMap(task=>(task.revisions||[]).filter(revision=>['analysis','design'].includes(revision.kind)).map(revision=>({taskId:task.id,revisionId:revision.id,sourceJobId:revision.jobId,version:revision.version,status:revision.status})));
  const pendingActions=taskCandidates.flatMap(task=>(task.pendingActions||[]).map(action=>({...action,task_id:task.id}))).filter(action=>action.status==='pending');
- const snapshot={schemaVersion:1,canvasBatches:canvasIndex(project),projectId:project.id||null,jobId:job.id,current:{text:short(job.text,6000),selectedIds,selectedMaterials,mentions:mentionMap(job.explicitSelection||selectedIds,project)},recentTurns,historicalVisualIds,taskCandidates,designReferences,pendingActions,activeTaskId:project.activeCreativeTaskId||null,selectedTaskCandidates:tasks.selectionMatches,confirmedPlans:taskCandidates.filter(t=>t.confirmedRevision).map(t=>({taskId:t.id,revision:t.confirmedRevision})),truncated:remaining<=0};
+ const snapshot={schemaVersion:1,canvasBatches:canvasIndex(project),projectId:project.id||null,jobId:job.id,current:{text:short(job.text,6000),selectedIds,selectedMaterials,mentions:mentionMap(job.explicitSelection||selectedIds,project)},recentTurns,historicalVisualIds,taskCandidates,designReferences,pendingActions,activeTaskId:project.activeCreativeTaskId||null,selectedTaskCandidates:tasks.selectionMatches,confirmedPlans:taskCandidates.filter(t=>t.confirmedRevision).map(t=>({taskId:t.id,revision:t.confirmedRevision})),truncated};
  return immutableCopy(snapshot);
 }
 

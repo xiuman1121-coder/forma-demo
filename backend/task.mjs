@@ -1,3 +1,4 @@
+import {memoryInstructions,updateMemory,memoryFor,relevantProfiles} from './design-memory.mjs';
 import {deliverySummary} from './delivery-summary.mjs';
 import {planningInstructions,executionDirection} from './planning-instructions.mjs';
 import {canvasBindings} from './canvas-context.mjs';
@@ -60,7 +61,12 @@ export function parsePlan(message,job,project){
  const selected=new Set(job.selection||[]);
  for(const id of [...selected])for(const inherited of project.assets.find(a=>a.id===id)?.source?.referenceIds||[])selected.add(inherited);
  const available=new Set([...selected].filter(id=>project.uploads.some(u=>u.id===id)||project.assets.some(a=>a.id===id)));
- const productIds=(project.uploads||[]).filter(u=>u.role==='product'&&(job.selection||[]).includes(u.id)).map(u=>u.id);
+ const roles=parsed.decision?.materialRoles;
+ const assigned=Array.isArray(roles?.productIds)?roles.productIds:[];
+ const styles=Array.isArray(roles?.styleIds)?roles.styleIds:[];
+ const productIds=(project.uploads||[]).filter(u=>u.kind!=='document'&&
+  (u.role==='product'||assigned.includes(u.id)||job.taskContext?.productIds?.includes(u.id))&&
+  !styles.includes(u.id)&&(job.selection||[]).includes(u.id)).map(u=>u.id);
  const selectedAssets=project.assets.filter(a=>selected.has(a.id));
  const resolveTarget=item=>{
   if(mode!=='edit')return null;
@@ -118,6 +124,7 @@ export function bindSourceUploads(project,job,decision,plan,trace=()=>{}){
   if(!source&&candidate.routingDecision?.materialRoles?.productIds?.length)source=candidate;
   sourceId=candidate.routingDecision?.sourceJobId||candidate.plan?.revisionOf||null;
  }
+ if(decision?.relation==='new'&&job.selection?.some(id=>project.uploads.some(u=>u.id===id)))return;
  const roleIds=decision?.materialRoles?.productIds?.length?decision.materialRoles.productIds:source?.routingDecision?.materialRoles?.productIds||[];
  const sourceTurn=jobs.find(entry=>entry.id===decision?.sourceJobId);
  const bound=roleIds.filter(id=>sourceSelection.has(id)&&project.uploads.some(upload=>upload.id===id));
@@ -173,9 +180,10 @@ export function buildPlanningInput({project,job,dataDir,repairReason='',catalog=
  candidateContext.taskCandidates.candidateIds=candidates.map(t=>t.id);
  candidateContext.taskCandidates.candidates=candidates.filter(t=>!known.has(t.id));
  const brief=taskSnapshot(related.task)?.latestDesignRevision?.content||(!ensureCreativeTasks(project).length?project.brief||'':'');
- const current={contextSnapshot,brief,selection:[...selected],selectionSource:inherited.source,relatedTask:taskSnapshot(related.task),planChoices:(related.task?.revisions||[]).filter(r=>['analysis','design'].includes(r.kind)).slice(-20).map(r=>({revisionId:r.id,label:revisionLabel(r),sourceJobId:r.jobId,status:r.status})),directionChoices:directionOptions(related.task),uploads:catalog.uploads,assets:catalog.assets,routingContext:candidateContext};
- const imageContent=[...new Set([...selected,...contextSnapshot.historicalVisualIds])].flatMap(id=>{const upload=catalog.refs.find(u=>u.id===id);if(upload?.kind==='document')return [{type:'text',text:`参考文件 ID=${id}，${upload.label}\n${String(upload.text||'').slice(0,6000)}`}];const url=upload?.previewUrl||upload?.url;if(!url)return [];const file=path.join(dataDir,url.slice(1));if(!existsSync(file))return [];const ext=path.extname(file);return [{type:'text',text:`${selected.has(id)?'本轮素材':'历史视觉参考（不可当作本轮产品或生图素材）'} ID=${id}，角色=${upload?.role||'reference'}`},{type:'image_url',image_url:{url:`data:image/${ext==='.jpg'?'jpeg':ext.slice(1)};base64,${readFileSync(file).toString('base64')}`}}]});
- return {messages:[{role:'system',content:planningInstructions()},{role:'user',content:[{type:'text',text:JSON.stringify(current)+'\n用户需求：'+job.text+(repairReason?'\n上一版计划被执行门禁拒绝，必须修正：'+repairReason:'')},...imageContent]}],selectedIds:[...selected],relatedTaskId:related.task?.id||null,selectionSource:inherited.source,briefSource:related.task?.revisions?.length?'task_revision':brief?'legacy_project':'none',historyCount:contextSnapshot.recentTurns.length};
+ const current={contextSnapshot,productProfiles:relevantProfiles(project,[...selected]),brief,selection:[...selected],selectionSource:inherited.source,relatedTask:taskSnapshot(related.task),planChoices:(related.task?.revisions||[]).filter(r=>['analysis','design'].includes(r.kind)).slice(-20).map(r=>({revisionId:r.id,label:revisionLabel(r),sourceJobId:r.jobId,status:r.status})),directionChoices:directionOptions(related.task),uploads:catalog.uploads,assets:catalog.assets,routingContext:candidateContext};
+ const seen=new Set();
+ const imageContent=[...new Set([...selected,...contextSnapshot.historicalVisualIds])].flatMap(id=>{const upload=catalog.refs.find(u=>u.id===id);if(upload?.kind==='document')return [{type:'text',text:`参考文件 ID=${id}，${upload.label}\n${String(upload.text||'').slice(0,6000)}`}];const url=upload?.previewUrl||upload?.url;if(!url)return [];const file=path.join(dataDir,url.slice(1));if(!existsSync(file))return [];seen.add(id);const ext=path.extname(file);return [{type:'text',text:`${selected.has(id)?'本轮素材':'历史视觉参考（不可当作本轮产品或生图素材）'} ID=${id}，角色=${upload?.role||'reference'}`},{type:'image_url',image_url:{url:`data:image/${ext==='.jpg'?'jpeg':ext.slice(1)};base64,${readFileSync(file).toString('base64')}`}}]});
+ return {seen,messages:[{role:'system',content:planningInstructions(memoryInstructions)},{role:'user',content:[{type:'text',text:JSON.stringify(current)+'\n用户需求：'+job.text+(repairReason?'\n上一版计划被执行门禁拒绝，必须修正：'+repairReason:'')},...imageContent]}],selectedIds:[...selected],relatedTaskId:related.task?.id||null,selectionSource:inherited.source,briefSource:related.task?.revisions?.length?'task_revision':brief?'legacy_project':'none',historyCount:contextSnapshot.recentTurns.length};
 }
 
 async function requestPlan({project,job,env,budget,dataDir,fetcher,emit,signal,repairReason='',catalog=materialCatalog(project),contextSnapshot=buildContextSnapshot(project,job),trace=()=>{}}){
@@ -195,7 +203,7 @@ async function requestPlan({project,job,env,budget,dataDir,fetcher,emit,signal,r
  let data;
  try{data=await response.json()}catch{throw Error('规划服务响应不是合法 JSON，本轮未保存方案或调用生图。')}
  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('规划服务响应结构无效，本轮未保存方案或调用生图。');
- trace('planning_output',{elapsedMs:Date.now()-started,model:payload.model,rawMessage:data.choices?.[0]?.message||null,usage:data.usage||null});job.usage.push({model:payload.model,...data.usage});return data.choices?.[0]?.message;
+ trace('planning_output',{elapsedMs:Date.now()-started,model:payload.model,rawMessage:data.choices?.[0]?.message||null,usage:data.usage||null});job.usage.push({model:payload.model,...data.usage});return {...data.choices?.[0]?.message,seen:input.seen};
 }
 
 export async function runTask({project,job,env,budget,dataDir,emit,persist,fetcher=fetch,signal,audit=()=>{},trace=()=>{}}){
@@ -208,6 +216,12 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
  let decision=null;
  let plan=job.plan;
  let pendingExecution=null;
+ let memory=null,seen=new Set();
+ const remember=task=>{
+  const observed={...memory,visible:memory?.visible||plan?.styleAnalysis?.productIdentity};
+  updateMemory({project,task,job,decision,memory:observed,seen,trace});
+  job.designMemory=memoryFor(project,task,job.executionRevision);
+ };
  if(plan)bindSourceUploads(project,job,null,plan,trace);
  trace('routing',{rules:{continuedPlan:!!job.plan},candidateMode:plan?.mode||'planning_glm',selection:job.selection||[],context:routingContext});
  if(plan)trace('validation_reused_plan',{source:'continue_plan',version:plan.version,revisionOf:plan.revisionOf||null,processedPlan:plan});
@@ -227,6 +241,7 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
     trace('planning_json_retry_succeeded',{operation:result.decision.operation});
    }
    decision=result.decision;
+   memory=result.parsed.memory;seen=planMessage.seen;
    const canvasIds=canvasBindings(contextSnapshot,result.parsed);
    if(!canvasIds)return '找不到这次引用的画布作品，请用 @ 重新指定图片。';
    if(canvasIds.length && decision.stage!=='clarify'){
@@ -251,9 +266,16 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
    trace('context_reference',{sourceJobId:decision.sourceJobId||null,found:!!sourceReference.turn,relatedTaskId:decision.taskId||null});
    if(['continue','revise'].includes(decision.relation)&&decision.stage!=='clarify'){
     const resolved=resolveCreativeTask(project,{selection:job.selection,taskId:decision.taskId,relation:decision.relation});
+    const incoming=decision.materialRoles?.productIds;
+    if(resolved.task?.productIds?.length&&Array.isArray(incoming)&&incoming.some(id=>
+      job.selection.includes(id)&&project.uploads.some(u=>u.id===id)&&!resolved.task.productIds.includes(id))){
+     const quote=typeof memory?.sameProductQuote==='string'?memory.sameProductQuote.trim():'';
+     if(!quote||!job.text.includes(quote))return '这次上传的是新商品，还是同一件商品的另一个角度？请确认后再继续。';
+     job.previousProductIds=[...resolved.task.productIds];
+    }
     trace('task_relation',{relation:decision.relation,taskId:resolved.task?.id||null,source:resolved.reason,candidates:routingContext.taskCandidates});
     if(!resolved.task&&!job.plan&&!sourceReference.turn){decision={...decision,stage:'clarify',operation:'none',allowedEffects:['read'],blockingQuestion:'你想继续哪个创作任务或哪张作品？请用 @ 引用对应的画布作品。',reason:`无法唯一关联创作任务：${resolved.reason}`};}
-    else if(resolved.task){job.creativeTaskId=resolved.task.id;job.taskContext=taskSnapshot(resolved.task);const inherited=inheritTaskSelection(project,job,resolved.task);job.selection=inherited.selection;trace('task_context_bound',{taskId:resolved.task.id,source:resolved.reason,selectionSource:inherited.source,selectedIds:job.selection,revisionVersion:job.taskContext.latestRevision?.version||null,confirmedRevisionId:job.taskContext.confirmedRevisionId});}
+    else if(resolved.task){job.creativeTaskId=resolved.task.id;job.taskContext=taskSnapshot(resolved.task);const inherited=inheritTaskSelection(project,job,resolved.task);job.selection=[...new Set([...inherited.selection,...(resolved.task.productIds||[])])];trace('task_context_bound',{taskId:resolved.task.id,source:resolved.reason,selectionSource:inherited.source,selectedIds:job.selection,revisionVersion:job.taskContext.latestRevision?.version||null,confirmedRevisionId:job.taskContext.confirmedRevisionId});}
    }
    if(decision.stage==='execute')bindSourceUploads(project,job,decision,null,trace);
    if(decision.stage==='execute'){
@@ -276,7 +298,9 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
      emit('planning','没有可编辑作品，正在核对是否要修改方案');
      const retry=await requestPlan({project,job,catalog,env,budget,dataDir,fetcher,emit,signal,contextSnapshot,trace,repairReason:`上一判断为 edit，但当前创作任务 ${boundTask.id} 只有方案修订，没有已生成的画布作品，无法执行 edit。重新依据本轮原话判断：若要修改方案，返回 revise 和 mode=conversation；若只是讨论，返回 read；若仍需明确用户是改方案还是要新做图，返回 clarify。不得再次返回 edit 或自行授予生图权限。`});check();
      try{
-      const reconsidered=decisionFromPlanning(retry,{onRecovery:details=>trace('planning_output_format_recovered',details)}).decision;
+      const retried=decisionFromPlanning(retry,{onRecovery:details=>trace('planning_output_format_recovered',details)});
+      const reconsidered=retried.decision;
+      memory=retried.parsed.memory;seen=retry.seen;
       const reference=resolveSnapshotReference(contextSnapshot,reconsidered);
       if(reference.ok&&['read','revise'].includes(reconsidered.operation)&&['continue','revise'].includes(reconsidered.relation)&&(!reconsidered.taskId||reconsidered.taskId===boundTask.id)){
        decision={...reconsidered,taskId:boundTask.id};plan={version:1,revisionOf:null,createdAt:new Date().toISOString(),mode:'conversation',items:[]};trace('operation_reconsidered',{reason:'edit_target_missing',taskId:boundTask.id,operation:decision.operation});
@@ -322,11 +346,15 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
   if(source.revision){job.executionRevision=structuredClone(source.revision);job.executionRevisionId=source.revision.id;plan.sourceRevisionId=source.revision.id;trace('execution_revision_bound',{taskId:creativeTask.id,revisionId:source.revision.id,version:source.revision.version,status:source.revision.status,source:source.reason});}
  }
  if(!creativeTask&&decision.operation!=='draft'&&decision.stage!=='clarify'&&(permitsEffect(decision,'save_draft')||permitsEffect(decision,'paid_image')||permitsEffect(decision,'local_image'))){requireEffect(decision,permitsEffect(decision,'save_draft')?'save_draft':'paid_image');creativeTask=createCreativeTask(project,job);trace('task_created',{taskId:creativeTask.id,sourceIds:creativeTask.sourceIds});}
- if(creativeTask&&(permitsEffect(decision,'save_draft')||permitsEffect(decision,'paid_image')||permitsEffect(decision,'local_image'))){requireEffect(decision,'save_draft');job.creativeTaskId=creativeTask.id;job.taskContext=taskSnapshot(creativeTask);project.activeCreativeTaskId=creativeTask.id;creativeTask.lastJobId=job.id;creativeTask.updatedAt=new Date().toISOString();creativeTask.sourceIds=[...new Set([...creativeTask.sourceIds,...job.selection])];const materialBinding=applyTaskMaterialRoles(project,creativeTask,job.selection,decision.materialRoles);trace('task_material_roles',{taskId:creativeTask.id,...materialBinding});creativeTask.constraints=[...new Set([...creativeTask.constraints,trim(job.text,3000)])].slice(-12);if(plan?.styleAnalysis?.productIdentity)creativeTask.productIdentity=plan.styleAnalysis.productIdentity;trace('task_state',{taskId:creativeTask.id,status:creativeTask.status,sourceIds:creativeTask.sourceIds,revisionVersion:creativeTask.revisions?.at(-1)?.version||null});persist();}
+ if(creativeTask&&(permitsEffect(decision,'save_draft')||permitsEffect(decision,'paid_image')||permitsEffect(decision,'local_image'))){requireEffect(decision,'save_draft');job.creativeTaskId=creativeTask.id;job.taskContext=taskSnapshot(creativeTask);project.activeCreativeTaskId=creativeTask.id;creativeTask.lastJobId=job.id;creativeTask.updatedAt=new Date().toISOString();creativeTask.sourceIds=[...new Set([...creativeTask.sourceIds,...job.selection])];const materialBinding=applyTaskMaterialRoles(project,creativeTask,job.selection,decision.materialRoles);trace('task_material_roles',{taskId:creativeTask.id,...materialBinding});if(!creativeTask.productIdentity&&plan?.styleAnalysis?.productIdentity)creativeTask.productIdentity=plan.styleAnalysis.productIdentity;
+ if(plan.items.length)remember(creativeTask);
+ job.taskContext=taskSnapshot(creativeTask);trace('task_state',{taskId:creativeTask.id,status:creativeTask.status,sourceIds:creativeTask.sourceIds,revisionVersion:creativeTask.revisions?.at(-1)?.version||null});persist();}
  if(pendingExecution){const {action,task}=pendingExecution;if(!transitionPendingAction(action,'executing',job.id))return '待执行提议已被其他任务处理，本轮没有生成图片。';job.pendingActionId=action.id;job.executionRevision=structuredClone(task.revisions.find(revision=>revision.id===action.source_revision_id));job.executionRevision.content=action.direction_content;job.executionRevisionId=action.source_revision_id;persist();trace('pending_action_executing',{id:action.id,jobId:job.id})}
  job.routingDecision=decision;job.imageExecutionProhibited=!permitsPaidImage(decision);trace('routing_decision',{decision});job.plan=plan;job.taskType=plan.mode|| (plan.items.some(i=>i.targetAssetId)?'edit':plan.items.length?'generate':'conversation');trace('routing_final',{mode:job.taskType,decisionStage:decision.stage,allowedEffects:decision.allowedEffects,source:decision.source,planItemIds:plan.items.map(item=>item.id)});job.delivery=deliveryStatus(job);job.technicalStatus=plan.items.length?'pending':'not_applicable';audit('plan_saved',{taskType:job.taskType,version:plan.version,styleAnalysis:plan.styleAnalysis||null,items:plan.items.map(({id,order,purpose,sellingPoint,visualDirection,newComposition,referenceIds,targetAssetId})=>({id,order,purpose,sellingPoint,visualDirection,newComposition,referenceIds,targetAssetId}))});persist();emit('plan','交付计划已保存',{version:plan.version,items:plan.items.map(({id,order,purpose,sellingPoint,visualDirection,newComposition,referenceIds,targetAssetId})=>({id,order,purpose,sellingPoint,visualDirection,newComposition,referenceIds,targetAssetId}))});
  if(creativeTask&&plan.items.length){requireEffect(decision,'save_draft');const approval=approvalForRevision(decision,job.text,creativeTask);trace('task_approval_check',{taskId:creativeTask.id,...approval,modelFlag:decision.confirmPreviousPlan||false});if(approval.approved){const confirmation=authorizeTaskDecision(decision,{confirmedApproval:true});requireEffect(confirmation,'confirm_revision');confirmTaskRevision(creativeTask,approval.revisionId);const confirmed=creativeTask.revisions.find(item=>item.id===approval.revisionId);trace('task_revision_confirmed',{taskId:creativeTask.id,revisionId:confirmed.id,version:confirmed.version,source:'verified_user_quote'})}const revision=recordTaskRevision(creativeTask,{job,text:plan.items.map(item=>`${item.order}. ${item.purpose}：${item.visualDirection}`).join('\n'),kind:'execution_plan',plan});trace('task_revision',{taskId:creativeTask.id,revisionId:revision.id,version:revision.version,status:revision.status,kind:revision.kind});persist()}
- if(!plan.items.length){job.textDeliverable=decision.stage!=='clarify'&&decision.stage==='plan';job.clarificationQuestion=decision.stage==='clarify'?decision.blockingQuestion:null;trace('text_delivery_contract',{stage:decision.stage,required:job.textDeliverable,clarificationQuestion:job.clarificationQuestion});const answer=await runAgent({project,job,catalog,contextSnapshot,env,budget,dataDir,emit,persist,fetcher,signal,audit,trace});if(plan.mode==='crop_grid'){job.delivery=deliveryStatus(job);if(!job.delivery.delivered)throw Error('模型未调用 crop_image，图片未裁切。');job.technicalStatus='completed';if(creativeTask)syncTaskDelivery(creativeTask,job);persist();return `已将原图等分裁成 ${job.delivery.delivered} 张独立图片并保存到画布。未调用生图模型。`}if(decision.operation==='draft'){requireEffect(decision,'save_draft');check();creativeTask=createCreativeTask(project,job);trace('task_created',{taskId:creativeTask.id,sourceIds:creativeTask.sourceIds});const materialBinding=applyTaskMaterialRoles(project,creativeTask,job.selection,decision.materialRoles);trace('task_material_roles',{taskId:creativeTask.id,...materialBinding});creativeTask.constraints=[trim(job.text,3000)];job.taskContext=taskSnapshot(creativeTask)}if(creativeTask&&permitsEffect(decision,'save_draft')){requireEffect(decision,'save_draft');const revision=recordTaskRevision(creativeTask,{job,text:answer,kind:decision.stage==='plan'?'design':'analysis'});if(job.pendingActionProposal){const pending=createPendingAction(project,creativeTask,job,revision,job.pendingActionProposal);job.pendingActionId=pending.id;trace('pending_action_created',{id:pending.id,taskId:creativeTask.id,targetAssetId:pending.target_asset_id,sourceRevisionId:revision.id})}job.taskContext=taskSnapshot(creativeTask);trace('task_revision',{taskId:creativeTask.id,revisionId:revision.id,version:revision.version,status:revision.status,kind:revision.kind});persist()}return answer}
+ if(!plan.items.length){job.textDeliverable=decision.stage!=='clarify'&&decision.stage==='plan';job.clarificationQuestion=decision.stage==='clarify'?decision.blockingQuestion:null;trace('text_delivery_contract',{stage:decision.stage,required:job.textDeliverable,clarificationQuestion:job.clarificationQuestion});const designMemory=memoryFor(project,creativeTask);
+ const answer=await runAgent({project,job,catalog,contextSnapshot:{...contextSnapshot,designMemory},env,budget,dataDir,emit,persist,fetcher,signal,audit,trace});if(plan.mode==='crop_grid'){job.delivery=deliveryStatus(job);if(!job.delivery.delivered)throw Error('模型未调用 crop_image，图片未裁切。');job.technicalStatus='completed';if(creativeTask)syncTaskDelivery(creativeTask,job);persist();return `已将原图等分裁成 ${job.delivery.delivered} 张独立图片并保存到画布。未调用生图模型。`}if(decision.operation==='draft'){requireEffect(decision,'save_draft');check();creativeTask=createCreativeTask(project,job);trace('task_created',{taskId:creativeTask.id,sourceIds:creativeTask.sourceIds});const materialBinding=applyTaskMaterialRoles(project,creativeTask,job.selection,decision.materialRoles);trace('task_material_roles',{taskId:creativeTask.id,...materialBinding});job.taskContext=taskSnapshot(creativeTask)}if(creativeTask&&permitsEffect(decision,'save_draft')){requireEffect(decision,'save_draft');remember(creativeTask);const revision=recordTaskRevision(creativeTask,{job,text:answer,kind:decision.stage==='plan'?'design':'analysis'});if(job.pendingActionProposal){const pending=createPendingAction(project,creativeTask,job,revision,job.pendingActionProposal);job.pendingActionId=pending.id;trace('pending_action_created',{id:pending.id,taskId:creativeTask.id,targetAssetId:pending.target_asset_id,sourceRevisionId:revision.id})}job.taskContext=taskSnapshot(creativeTask);trace('task_revision',{taskId:creativeTask.id,revisionId:revision.id,version:revision.version,status:revision.status,kind:revision.kind});persist()}return answer}
+ if(!job.designMemory||pendingExecution)job.designMemory=memoryFor(project,creativeTask,job.executionRevision);
  const shared=executionContext(contextSnapshot,job,plan);
  let note='';let attempts=0;
  plan.batchId ||= job.id;

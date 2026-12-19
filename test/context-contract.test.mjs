@@ -10,7 +10,7 @@ test('历史方案超出近期对话窗口后仍可由任务与修订 ID 定位'
  const task={id:'task',revisions:[{id:'design-d',jobId:'old-plan',kind:'design',version:2,status:'draft',content:'方向 D：正俯拍洗护桌面'}]};
  const messages=[{jobId:'old-plan',role:'user',text:'有没有别的方案？'},{jobId:'old-plan',role:'assistant',text:'方向 D：正俯拍洗护桌面'}];
  for(let index=0;index<8;index++)messages.push({jobId:`later-${index}`,role:'user',text:'后来的一轮'}, {jobId:`later-${index}`,role:'assistant',text:'已处理'});
- const snapshot=buildContextSnapshot({id:'p',messages,uploads:[],assets:[],creativeTasks:[task]}, {id:'current',text:'做方向 D',selection:[]});
+ const snapshot=buildContextSnapshot({id:'p',messages,uploads:[],assets:[],creativeTasks:[task]}, {id:'current',text:'做方向 D',selection:[]},{charLimit:450});
  assert.ok(!snapshot.recentTurns.some(turn=>turn.sourceJobId==='old-plan'));
  assert.equal(resolveSnapshotReference(snapshot,{taskId:'task',sourceRevisionId:'design-d',sourceJobId:'old-plan'}).ok,true);
  assert.equal(resolveSnapshotReference(snapshot,{taskId:'task',sourceRevisionId:'wrong',sourceJobId:'old-plan'}).ok,false);

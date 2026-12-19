@@ -11,7 +11,7 @@ export class Budget {
  finish(id,status){const e=this.entries.find(e=>e.id===id);if(e){e.status=status;writeJSON(this.file,this.entries)}}
 }
 export function validateLayer(input){const l={...input};if(typeof l.text!=='string'||l.text.length>300)throw Error('文字长度需在 300 字以内');for(const [k,lo,hi] of [['x',0,90],['y',0,95],['size',12,160]]){if(!Number.isFinite(l[k])||l[k]<lo||l[k]>hi)throw Error('文字位置或字号超出范围')}if(!/^#[0-9a-f]{6}$/i.test(l.color))throw Error('颜色格式无效');return {text:l.text,x:l.x,y:l.y,size:l.size,color:l.color}}
-export function versionAsset(asset,changes){asset.versions.push(structuredClone({...asset.versions.at(-1),...changes,at:new Date().toISOString()}));if(asset.versions.length>100)asset.versions.shift()}
+export function versionAsset(asset,changes){const {visualNote,...base}=asset.versions.at(-1);asset.versions.push(structuredClone({...base,...changes,at:new Date().toISOString()}));if(asset.versions.length>100)asset.versions.shift()}
 
 // Reserve space for removed works too, so restoring them cannot cover newer images.
 export function nextCanvasSlot(project){
