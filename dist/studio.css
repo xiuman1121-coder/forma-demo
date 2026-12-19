@@ -131,3 +131,13 @@ header #project-name{display:block;flex:1;min-width:0;max-width:calc(100% - 90px
 #uploads .insert-ref.canvas-ref{display:flex;align-items:center;gap:6px;border:1px solid #dfe4d9;border-radius:10px;max-width:156px;padding:4px 10px 4px 4px;font-size:13px;font-weight:400}
 #uploads .canvas-ref img{width:26px;height:26px;border-radius:6px}
 #uploads .canvas-ref span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.art[data-id]{touch-action:none;cursor:grab}
+.art[data-id]:active{cursor:grabbing}
+.snap-guide{position:absolute;background:#c75d8a;width:calc(1.5px / var(--zoom,1));height:calc(1.5px / var(--zoom,1));z-index:8;pointer-events:none}
+.peek-bar:not([hidden]){display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:#f1f4ed;border-radius:12px;font-size:13px}
+.peek-bar button{border:1px solid #d0d8c8;padding:8px;background:white;border-radius:8px}
+.run-summary{overflow-wrap:anywhere}
+.run-summary .image-instruction p{white-space:pre-wrap;line-height:1.65;background:#f3f5f0;border-radius:8px;padding:10px;margin:4px 0;user-select:text}
+.run-summary .image-instruction summary{color:#435f39}
+.pending-upload{width:28px;height:28px;object-fit:cover;vertical-align:middle;border-radius:5px;margin-right:3px}
+#upload-status{max-width:50%;overflow:auto}

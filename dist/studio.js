@@ -1,17 +1,26 @@
+import {snapMove} from './alignment.js';
 import {namedRefs,readableText} from './reference-names.js';
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let automatic=new Set();
 let state,selected='',selectedIds=new Set(),refs=new Set(),scale=1,last='',dragging=false,suppressCanvasClick=false,view='home',homeProjectId='',uploading=false,submitting=false,stopping=false,epoch=0,mutating=0,refreshFailures=0,authRedirecting=false,deletedProjectId='',pendingDeleteId='',autoFittedJobId='';
 function checkSession(response){if(response.status===401){if(!authRedirecting){authRedirecting=true;location.replace('/login?expired=1')}throw Error('登录已过期，请重新登录')}return response}
-async function api(path,body){const r=checkSession(await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}));const data=await r.json();if(!r.ok)throw Error(data.error||'请求失败');return data}
-async function apiImage(file,preview){if(preview.size>1024*1024)preview=new Blob();const r=checkSession(await fetch('/api/upload-image',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Forma-Project-Id':state.project.id,'X-Forma-File-Name':encodeURIComponent(file.name),'X-Forma-Image-Type':file.type,'X-Forma-Preview-Bytes':String(preview.size)},body:new Blob([preview,file])}));const data=await r.json();if(!r.ok)throw Error(data.error||'上传失败');return data}
-function active(){return state?.project.jobs.some(j=>j.status==='running')}
+async function api(path,body){const r=checkSession(await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}));if(r.status===204)return null;const data=await r.json();if(!r.ok)throw Error(data.error||'请求失败');return data}
+async function apiImage(file,preview){if(preview.size>1024*1024)preview=new Blob();const r=checkSession(await fetch('/api/upload-image',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Forma-Compact':'1','X-Forma-Project-Id':state.project.id,'X-Forma-File-Name':encodeURIComponent(file.name),'X-Forma-Image-Type':file.type,'X-Forma-Preview-Bytes':String(preview.size)},body:new Blob([preview,file])}));const data=await r.json();if(!r.ok)throw Error(data.error||'上传失败');return data}
+function active(){return state?.readOnly||state?.project.jobs.some(j=>j.status==='running')}
 function elapsedLabel(job){
  const end=job.status==='running'?Date.now():Date.parse(job.finishedAt||job.events?.at(-1)?.at);
  const seconds=Math.floor((end-Date.parse(job.startedAt))/1000);
  return Number.isFinite(seconds)&&seconds>=0?`${seconds} 秒`:'';
 }
-const expandedRuns=new Map();
+const expandedRuns=new Map(),promptCache=new Map();
+function showPrompt(el){
+ const key=el.dataset.run;
+ if(!promptCache.has(key)){
+  const query=new URLSearchParams({project:state.project.id,job:el.dataset.job,item:el.dataset.item});
+  promptCache.set(key,api('image-prompt?'+query).then(r=>r.prompt).catch(e=>{promptCache.delete(key);return e.message}));
+ }
+ promptCache.get(key).then(text=>{if(el.isConnected)el.querySelector('p').textContent=text});
+}
 function runSummary(job){
  if(!job?.startedAt)return '';
  const running=job.status==='running',items=job.plan?.items||[];
@@ -31,21 +40,35 @@ function runSummary(job){
   if(!running&&completed<items.length)lines.push(`还有 ${items.length-completed} 张未完成`);
  }else if(job.plan&&running)lines.push('正在整理回复');
  if(!running&&!lines.length)lines.push(job.status==='completed'?'已完成回复':'本轮已停止');
+ const notes=[job.designMemory?.product?.visible,job.plan?.styleAnalysis?.preserve,job.plan?.designSummary].filter(t=>typeof t==='string'&&t);
+ const intent={generate:'新建作品',edit:'修改已有作品',read:'分析与解答',draft:'拟定方案',revise:'调整方案',confirm:'确认方案',clarify:'确认必要信息',crop_grid:'网格裁切'}[job.routingDecision?.operation];
+ if(intent)lines.unshift(intent);
+ const steps=items.map(item=>{
+  const prompt=job.events?.some(e=>e.planItemId===item.id&&e.type==='generating')||item.status==='completed';
+  const info=[item.designIntent,item.sellingPoint,item.visualDirection,item.copyDirection].filter(t=>typeof t==='string'&&t);
+  return `<li><strong>${item.order}. ${esc(item.purpose)}</strong>${[...new Set(info)].map(t=>`<div>${esc(t)}</div>`).join('')}
+   ${prompt?`<details class="image-instruction" data-job="${esc(job.id)}" data-item="${esc(item.id)}" data-run="${esc(job.id+'-prompt-'+item.id)}" ${expandedRuns.get(job.id+'-prompt-'+item.id)?'open':''}><summary>查看生图提示词</summary><p>正在读取…</p></details>`:''}</li>`;
+ }).join('');
  return `<details class="run-summary" data-run="${esc(job.id+'-'+job.status)}" ${open?'open':''}>
   <summary><span class="activity-pulse ${running?'':'finished'}" aria-hidden="true"></span>${label} <span class="activity-time" ${running?'data-live-time':''}>${elapsed}</span>${items.length&&running?` · ${completed}/${items.length} 张`:''}</summary>
-  <ol class="activity-timeline">${lines.map(line=>`<li>${esc(line)}</li>`).join('')}</ol></details>`;
+  <ol class="activity-timeline">${lines.map(line=>`<li>${esc(line)}</li>`).join('')}${[...new Set(notes)].map(t=>`<li>${esc(t)}</li>`).join('')}${steps}</ol></details>`;
 }
 $('#messages').addEventListener('toggle',event=>{
  const item=event.target;
- if(item.isConnected&&item.dataset.run)expandedRuns.set(item.dataset.run,item.open);
+ if(item.isConnected&&item.dataset.run){
+  expandedRuns.set(item.dataset.run,item.open);
+  if(item.open&&item.dataset.item)showPrompt(item);
+ }
 },true);
 function renderActivity(){
  const live=$('[data-live-time]'),job=state.project.jobs.at(-1);
  if(live&&job?.status==='running')live.textContent=elapsedLabel(job);
 }
-function saveDraft(){if(state)sessionStorage.setItem('forma-draft-'+state.project.id,JSON.stringify({text:$('#prompt').value,refs:[...refs],automatic:[...automatic]}))}
+function saveDraft(){if(state&&!state.readOnly)sessionStorage.setItem('forma-draft-'+state.project.id,JSON.stringify({text:$('#prompt').value,refs:[...refs],automatic:[...automatic]}))}
 function loadDraft(){closeMenu();let d={};try{d=JSON.parse(sessionStorage.getItem('forma-draft-'+state.project.id)||'{}')}catch{sessionStorage.removeItem('forma-draft-'+state.project.id)}$('#prompt').value=typeof d?.text==='string'?d.text:'';refs=new Set(Array.isArray(d?.refs)?d.refs:[]);automatic=new Set((Array.isArray(d.automatic)?d.automatic:[]).filter(id=>refs.has(id)));field.value=readableText(field.value,[...refs].map(material))}
-async function action(path,body){epoch++;mutating++;try{$('#error').textContent='';state=await api(path,{projectId:state?.project.id,...body});last=JSON.stringify(state);render();return true}catch(e){$('#error').textContent=friendly(e.message);return false}finally{mutating--}}
+async function action(path,body){if(state?.readOnly&&!['open','new'].includes(path))return false;epoch++;mutating++;try{$('#error').textContent='';state=path==='open'&&state.backgroundBusy
+ ?await api('state?view='+encodeURIComponent(body.id))
+ :await api(path,{projectId:state?.project.id,...body});last=JSON.stringify(state);render();return true}catch(e){$('#error').textContent=friendly(e.message);return false}finally{mutating--}}
 function hasSavedImage(job,p){return !!job&&(job.delivery?.delivered>0||p?.assets.some(a=>a.source?.jobId===job.id||a.versions?.some(v=>v.source?.jobId===job.id)))}
 function assistantText(m,p){const job=p.jobs.find(j=>j.id===m.jobId);if(job?.status==='partial'&&job.delivery?.delivered>0&&job.delivery?.delivered<job.delivery?.planned&&!job.cancelled){
  const {delivered,planned}=job.delivery;
@@ -85,13 +108,21 @@ function paintZoom(){
  $('#canvas').style.transform=`scale(${scale})`;
  $('#zoom').textContent=Math.round(scale*100)+'%';
 }
-function render(){const p=state.project;
+const peek=document.createElement('div');
+peek.className='peek-bar';peek.hidden=true;
+$('#work-composer').before(peek);
+peek.onclick=e=>{if(e.target.closest('button'))openProject(state.backgroundBusy?state.ownerId:state.project.id,true)};
+function render(){
+ peek.hidden=!state.readOnly;
+ $('#work-composer').hidden=!!state.readOnly;
+ if(state.readOnly)peek.innerHTML=state.backgroundBusy?'只读预览 · 其他项目正在创作 <button>返回创作</button>':'只读预览 · 后台任务已结束 <button>进入编辑</button>';
+ const p=state.project;
  if(selected&&!p.assets.some(a=>a.id===selected))selected='';
- $('#project-name').textContent=p.title||'未命名项目';$('#project-name').title=p.title||'未命名项目';const internal=new Set(p.jobs.filter(j=>/^(initial-verification|verification-schema-fixed)/.test(j.requestId||'')).map(j=>j.text));const scrollAtBottom=$('#messages').scrollHeight-$('#messages').scrollTop-$('#messages').clientHeight<90;const visibleMessages=p.messages.filter((m,i)=>!internal.has(m.text)&&!(m.role==='assistant'&&internal.has(p.messages[i-1]?.text)));$('#messages').innerHTML=visibleMessages.map(m=>`<div class="message ${m.role}"><small>${m.role==='user'?'你':'Forma'}</small>${esc(m.role==='user'?readableText(m.text,m.attachments||[]):readableText(displayAssistantText(assistantText(m,p)),p.messages.find(u=>u.jobId===m.jobId&&u.role==='user')?.attachments||[]))}${m.role==='user'?`<div class="message-attachments">${(m.attachments||p.jobs.find(j=>j.id===m.jobId||j.text===m.text)?.selection?.map(id=>p.uploads.find(u=>u.id===id)).filter(Boolean)||[]).map(u=>`<button type="button" data-preview="${u.id}" title="${esc(u.label)}">${attachmentMarkup(u)}</button>`).join('')}</div>`:''}</div>${m.role==='user'?runSummary(p.jobs.find(j=>j.id===m.jobId)):''}`).join('');if(scrollAtBottom)$('#messages').scrollTop=$('#messages').scrollHeight;renderActivity();$('#send').disabled=active()||uploading||submitting;$('#file').disabled=active()||uploading||submitting;$('#stop').disabled=stopping;$('#stop').textContent=stopping?'正在停止…':'停止';$('#stop').hidden=!active();$('#send').hidden=!!active();renderReferences();$('#continue').hidden=hasSavedImage(p.jobs.at(-1),p)||!p.jobs.length||!['failed','cancelled','interrupted'].includes(p.jobs.at(-1).status);$('#count').textContent=p.assets.length?`${p.assets.length} 件作品`:'';
+ $('#project-name').textContent=p.title||'未命名项目';$('#project-name').title=p.title||'未命名项目';const internal=new Set(p.jobs.filter(j=>/^(initial-verification|verification-schema-fixed)/.test(j.requestId||'')).map(j=>j.text));const scrollAtBottom=$('#messages').scrollHeight-$('#messages').scrollTop-$('#messages').clientHeight<90;const visibleMessages=p.messages.filter((m,i)=>!internal.has(m.text)&&!(m.role==='assistant'&&internal.has(p.messages[i-1]?.text)));$('#messages').innerHTML=visibleMessages.map(m=>`<div class="message ${m.role}"><small>${m.role==='user'?'你':'Forma'}</small>${esc(m.role==='user'?readableText(m.text,m.attachments||[]):readableText(displayAssistantText(assistantText(m,p)),p.messages.find(u=>u.jobId===m.jobId&&u.role==='user')?.attachments||[]))}${m.role==='user'?`<div class="message-attachments">${(m.attachments||p.jobs.find(j=>j.id===m.jobId||j.text===m.text)?.selection?.map(id=>p.uploads.find(u=>u.id===id)).filter(Boolean)||[]).map(u=>`<button type="button" data-preview="${u.id}" title="${esc(u.label)}">${attachmentMarkup(u)}</button>`).join('')}</div>`:''}</div>${m.role==='user'?runSummary(p.jobs.find(j=>j.id===m.jobId)):''}`).join('');if(scrollAtBottom)$('#messages').scrollTop=$('#messages').scrollHeight;renderActivity();$('#send').disabled=active()||uploading||submitting;$('#file').disabled=active()||uploading||submitting;$('#stop').disabled=stopping;$('#stop').textContent=stopping?'正在停止…':'停止';$('#stop').hidden=state.readOnly||!active();$('#send').hidden=!!active();renderReferences();$('#continue').hidden=state.readOnly||hasSavedImage(p.jobs.at(-1),p)||!p.jobs.length||!['failed','cancelled','interrupted'].includes(p.jobs.at(-1).status);$('#count').textContent=p.assets.length?`${p.assets.length} 件作品`:'';
 const placeholders=canvasPlaceholders(p);const planned=p.jobs.at(-1)?.plan?.items?.length?p.jobs.at(-1):null;const canContinuePlan=planned&&!active()&&planned.plan.items.filter(i=>i.status!=='completed').length>1;$('#plan').hidden=!canContinuePlan;$('#plan').innerHTML=canContinuePlan?`<button type="button" id="continue-plan" data-job="${planned.id}">继续全部未完成图片</button>`:'';$('#empty-chat').hidden=visibleMessages.length>0;$('#empty-canvas').hidden=p.assets.length>0||!!placeholders;
 $('#send').disabled ||= !$('#prompt').value.trim()&&!refs.size;
 $('#recent').innerHTML=(state.projects||[]).slice(0,8).map(p=>`<button data-project="${p.id}" class="${view==='work'&&p.id===state.project.id?'active':''}" ${view==='work'&&p.id===state.project.id?'aria-current="page"':''} title="${esc(p.title||'未命名项目')}">${esc(p.title||'未命名项目')}</button>`).join('');if(view==='projects'||view==='materials')renderLibrary();
-$('#canvas').innerHTML=p.assets.map(a=>{const v=a.versions.at(-1),l=v.layer;return `<article class="art ${selectedIds.has(a.id)?'selected':''} ${selectedIds.size>1?'multi-selection':''}" data-id="${a.id}" style="left:${a.x}px;top:${Math.max(160,a.y)}px"><div class="art-title">${esc(a.title)}</div><div class="picture"><img src="${v.image}" draggable="false"><div class="overlay" style="left:${l.x}%;top:${l.y}%;font-size:${l.size/3}px;color:${l.color}">${esc(l.text)}</div></div></article>`}).join('');$('#canvas').insertAdjacentHTML('beforeend',placeholders);
+$('#canvas').innerHTML=p.assets.map(a=>{const v=a.versions.at(-1),l=v.layer;return `<article class="art ${selectedIds.has(a.id)?'selected':''} ${selectedIds.size>1?'multi-selection':''}" data-id="${a.id}" style="left:${a.x}px;top:${Math.max(160,a.y)}px"><div class="art-title">${esc(a.title)}</div><div class="picture"><img loading="lazy" decoding="async" src="${v.image}" draggable="false"><div class="overlay" style="left:${l.x}%;top:${l.y}%;font-size:${l.size/3}px;color:${l.color}">${esc(l.text)}</div></div></article>`}).join('');$('#canvas').insertAdjacentHTML('beforeend',placeholders);
  $('#canvas').style.height=Math.max(2400,...[...$('#canvas').children].map(card=>card.offsetTop+900))+'px';
  maybeFitPlan(p);positionSelectionToolbar()}
 function positionSelectionToolbar(){
@@ -102,7 +133,7 @@ function positionSelectionToolbar(){
  if(view!=='work'||$('#undo-assets').dataset.project!==state?.project.id||busy)$('#undo-assets').hidden=true;
  const toolbar=$('#editor'),outline=$('#selection-outline'),workspace=$('.workspace'),viewport=$('#viewport');
  const cards=[...selectedIds].map(id=>[...document.querySelectorAll('#canvas .art')].find(el=>el.dataset.id===id)).filter(Boolean);
- if(!cards.length||view!=='work'){toolbar.hidden=true;outline.hidden=true;return}
+ if(!cards.length||view!=='work'||state?.readOnly){toolbar.hidden=true;outline.hidden=true;return}
  const box=workspace.getBoundingClientRect(),visible=viewport.getBoundingClientRect(),rects=cards.map(card=>card.getBoundingClientRect());
  const left=Math.min(...rects.map(rect=>rect.left)),right=Math.max(...rects.map(rect=>rect.right)),top=Math.min(...rects.map(rect=>rect.top)),bottom=Math.max(...rects.map(rect=>rect.bottom));
  if(right<visible.left||left>visible.right||bottom<visible.top||top>visible.bottom){toolbar.hidden=true;outline.hidden=true;return}
@@ -112,7 +143,7 @@ function positionSelectionToolbar(){
  outline.hidden=cards.length<2;
  if(!outline.hidden){outline.style.left=left-box.left+'px';outline.style.top=top-box.top+'px';outline.style.width=right-left+'px';outline.style.height=bottom-top+'px'}
 }
-function editor(){const toolbar=$('#editor');if(!selectedIds.size){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span><button type="button" id="download-selected" aria-label="下载已选作品">↓ 下载</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品">删除</button>`;$('#download-selected').onclick=()=>downloadSelected().catch(()=>$('#error').textContent='导出失败，请重试。');$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
+function editor(){const toolbar=$('#editor');if(!selectedIds.size||state?.readOnly){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span><button type="button" id="download-selected" aria-label="下载已选作品">↓ 下载</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品">删除</button>`;$('#download-selected').onclick=()=>downloadSelected().catch(()=>$('#error').textContent='导出失败，请重试。');$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
 let toastTimer;
 async function changeCanvas(path,body={}){
  if(!state||active()||mutating||submitting||uploading||dragging)return;
@@ -122,7 +153,7 @@ async function changeCanvas(path,body={}){
  selectedIds.clear();selected='';syncSelection();render();editor();
  const toast=$('#undo-assets'),diff=state.project.assets.length-previous;
  toast.dataset.project=state.project.id;
- toast.querySelector('span').textContent=diff>0?`已恢复 ${diff} 张作品`:`已移除 ${-diff} 张作品`;
+ toast.querySelector('span').textContent=diff===0?'已更新作品位置':diff>0?`已恢复 ${diff} 张作品`:`已移除 ${-diff} 张作品`;
  const button=$('#undo-assets-button');
  button.textContent=path==='undo-canvas'?'重做':'撤销';
  button.onclick=()=>changeCanvas(path==='undo-canvas'?'redo-canvas':'undo-canvas');
@@ -137,13 +168,17 @@ async function downloadSelected(){const assets=state.project.assets.filter(a=>se
 
 function scrollMessagesToLatest(){requestAnimationFrame(()=>{if(view==='work')$('#messages').scrollTop=$('#messages').scrollHeight})}
 function setView(next){view=next;if(next==='work')homeProjectId='';document.body.classList.toggle('home-mode',next!=='work');$('#home').hidden=next!=='home';$('#workbench').hidden=next!=='work';$('#library').hidden=!['projects','materials'].includes(next);(next==='work'?$('#work-composer'):$('#home-composer')).append($('#composer'));document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('current',b.dataset.view===next));document.querySelectorAll('#recent [data-project]').forEach(b=>{const chosen=next==='work'&&b.dataset.project===state?.project.id;b.classList.toggle('active',chosen);if(chosen)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});if(state&&['projects','materials'].includes(next))renderLibrary();history.replaceState(null,'',next==='work'?'/studio#work':'/studio'+(next==='home'?'':'#'+next));positionSelectionToolbar();if(next==='work'){if(state)maybeFitPlan(state.project);scrollMessagesToLatest()}}
-function renderLibrary(){$('#library-title').textContent='项目';$('#library-items').innerHTML=(state.projects||[]).map(p=>`<article class="project-card"><button class="project-open" data-project="${p.id}" title="${esc(p.title||'未命名项目')}"><span class="project-cover">${p.cover?`<img src="${p.cover}" alt="" loading="lazy" decoding="async">`:`<span class="project-cover-empty">${esc((p.title||'未命名项目').slice(0,24))}</span>`}</span><span class="project-details"><strong>${esc(p.title||'未命名项目')}</strong></span></button><div class="project-footer"><time>${p.createdAt?new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(p.createdAt)):'创建时间未记录'}</time><details class="project-menu"><summary aria-label="${esc(p.title||'未命名项目')}的更多操作">···</summary><div class="project-menu-popover"><button type="button" data-delete="${p.id}">删除项目</button></div></details></div></article>`).join('');if(!$('#library-items').innerHTML)$('#library-items').innerHTML='<p class="library-empty">还没有项目，点击左侧“新建项目”开始创作。</p>'}
+let librarySignature='';
+function renderLibrary(){
+ const signature=JSON.stringify([state.projects,state.readOnly]);
+ if(librarySignature===signature)return;
+ librarySignature=signature;$('#library-title').textContent='项目';$('#library-items').innerHTML=(state.projects||[]).map(p=>`<article class="project-card"><button class="project-open" data-project="${p.id}" title="${esc(p.title||'未命名项目')}"><span class="project-cover">${p.cover?`<img src="${esc(p.cover)}${p.cover.startsWith('/media/')?'?thumb=1':''}" alt="" loading="lazy" decoding="async">`:`<span class="project-cover-empty">${esc((p.title||'未命名项目').slice(0,24))}</span>`}</span><span class="project-details"><strong>${esc(p.title||'未命名项目')}</strong></span></button><div class="project-footer"><time>${p.createdAt?new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(p.createdAt)):'创建时间未记录'}</time><details class="project-menu"><summary aria-label="${esc(p.title||'未命名项目')}的更多操作">···</summary><div class="project-menu-popover"><button type="button" ${state.readOnly?'disabled':''} data-delete="${p.id}">删除项目</button></div></details></div></article>`).join('');if(!$('#library-items').innerHTML)$('#library-items').innerHTML='<p class="library-empty">还没有项目，点击左侧“新建项目”开始创作。</p>'}
 function requestDelete(id){const project=state.projects?.find(p=>p.id===id);if(!project)return;document.querySelectorAll('.project-menu[open]').forEach(menu=>menu.open=false);pendingDeleteId=id;$('#delete-project-name').textContent=project.title||'未命名项目';$('#delete-confirm').showModal()}
 async function deleteProject(id){if(active()){$('#error').textContent='请先等待当前创作完成。';return}if(!await action('delete',{id}))return;deletedProjectId=id;$('#undo-delete').hidden=false;if(view==='work')setView('projects');renderLibrary()}
 function hasProjectContent(){const p=state?.project;return !!p&&(!!p.messages.length||!!p.uploads.length||!!p.assets.length)}
 async function freshHome(){if(uploading||submitting)return false;if(active()){$('#error').textContent='请先等待当前创作完成，或停止后再开始新项目。';setView('work');return false}if(hasProjectContent()&&state.project.id!==homeProjectId){saveDraft();if(!await action('new',{}))return false;refs.clear();automatic.clear();selected='';selectedIds.clear();$('#prompt').value='';render();editor()}homeProjectId=state.project.id;setView('home');$('#prompt').focus();return true}
 async function ensureHomeProject(){if(view!=='home'||state.project.id===homeProjectId||!hasProjectContent())return true;const text=$('#prompt').value;if(!await action('new',{}))return false;refs.clear();automatic.clear();selected='';selectedIds.clear();$('#prompt').value=text;homeProjectId=state.project.id;render();editor();return true}
-async function openProject(id){if(uploading||submitting)return;if(id===state.project.id){$('#error').textContent='';setView('work');return}saveDraft();if(!await action('open',{id}))return;loadDraft();selected='';selectedIds=new Set(automatic);render();editor();setView('work')}
+async function openProject(id,force=false){if(uploading||submitting||mutating||dragging)return;if(!force&&id===state.project.id){$('#error').textContent='';setView('work');return}if(!state.readOnly)saveDraft();if(!await action('open',{id}))return;loadDraft();autoFittedJobId='';selected='';selectedIds=new Set(automatic);render();editor();setView('work')}
 document.addEventListener('click',e=>{const prompt=e.target.closest('[data-prompt]'),nav=e.target.closest('[data-view]'),project=e.target.closest('[data-project]'),remove=e.target.closest('[data-delete]'),material=e.target.closest('[data-material]');if(prompt){$('#prompt').value=prompt.dataset.prompt;saveDraft();$('#prompt').focus()}if(nav){if(nav.dataset.view==='home')freshHome();else setView(nav.dataset.view)}if(remove)requestDelete(remove.dataset.delete);else if(project)openProject(project.dataset.project);if(material){refs.add(material.dataset.material);saveDraft();render();setView('home');$('#prompt').focus()}if(!e.target.closest('.project-menu'))document.querySelectorAll('.project-menu[open]').forEach(menu=>menu.open=false)});
 $('#delete-cancel').onclick=()=>{$('#delete-confirm').close();pendingDeleteId=''};
 $('#delete-confirm-button').onclick=async()=>{const id=pendingDeleteId;$('#delete-confirm').close();pendingDeleteId='';if(id)await deleteProject(id)};
@@ -261,21 +296,112 @@ $('#uploads').onclick=e=>{
  else if(insert)insertReferences([insert.dataset.insert]);
 };
 
-$('#prompt').addEventListener('input',()=>{saveDraft();if(state)render()});
+$('#prompt').addEventListener('input',()=>{saveDraft();if(state)$('#send').disabled=active()||uploading||submitting||(!field.value.trim()&&!refs.size)});
 let composingPrompt=false;
 $('#prompt').addEventListener('compositionstart',()=>{composingPrompt=true});
 $('#prompt').addEventListener('compositionend',()=>{composingPrompt=false});
 $('#prompt').addEventListener('keydown',e=>{if(e.key!=='Enter'||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey||e.isComposing||composingPrompt||e.keyCode===229)return;e.preventDefault();if(!e.repeat)$('#chat').requestSubmit()});
 async function prepareImage(f){const url=URL.createObjectURL(f),im=new Image();try{im.src=url;await im.decode();const scale=Math.min(1,1024/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(im.naturalWidth*scale));c.height=Math.max(1,Math.round(im.naturalHeight*scale));c.getContext('2d').drawImage(im,0,0,c.width,c.height);return await new Promise((resolve,reject)=>c.toBlob(blob=>blob?resolve(blob):reject(Error('预览图处理失败')),'image/jpeg',.8))}finally{URL.revokeObjectURL(url)}}
-async function uploadFiles(files){if(uploading||active()||submitting)return;if(!await ensureHomeProject())return;uploading=true;epoch++;render();const errors=[];let i=0;for(const f of files){i++;$('#upload-status').textContent=`正在上传 ${i} / ${files.length}`;const doc=/\.(txt|md)$/i.test(f.name);if((!doc&&!['image/png','image/jpeg','image/webp'].includes(f.type))||f.size>8*1024*1024){errors.push(`${f.name}：支持 8 MB 以内的图片或 TXT、Markdown 文件`);continue}try{state=doc?await api('upload',{projectId:state.project.id,label:f.name,kind:'document',text:await f.text()}):await apiImage(f,await prepareImage(f));refs.add(state.uploadedId);saveDraft();render()}catch(e){errors.push(`${f.name}：${friendly(e.message)}`)}}uploading=false;$('#upload-status').textContent='';$('#error').textContent=errors.join('；');render()}
+async function uploadFiles(files){
+ if(!files.length||uploading||active()||submitting||mutating)return;
+ uploading=true;
+ const errors=[],completed=new Map(),urls=[];let next=0;
+ const status=$('#upload-status');
+ try{
+  epoch++;render();
+  const previews=files.filter(f=>f.type.startsWith('image/')&&f.size<=8*1024*1024).map(f=>{
+   const im=new Image();im.src=URL.createObjectURL(f);urls.push(im.src);im.className='pending-upload';im.alt=f.name;return im;
+  });
+  status.replaceChildren(...previews);
+  const counter=document.createElement('span');status.append(counter);
+  counter.textContent='正在准备上传';
+  if(!await ensureHomeProject())return;
+  const projectId=state.project.id;
+  const worker=async()=>{
+   while(next<files.length){
+    const index=next++,f=files[index],doc=/\.(txt|md)$/i.test(f.name);
+    try{
+     if((!doc&&!['image/png','image/jpeg','image/webp'].includes(f.type))||f.size>8*1024*1024)throw Error('支持 8 MB 以内的图片或 TXT、Markdown 文件');
+     let upload;
+     if(doc){
+      const result=await api('upload',{projectId,label:f.name,kind:'document',text:await f.text()});
+      upload=result.project.uploads.find(u=>u.id===result.uploadedId);
+     }else{
+      if(crypto.subtle&&state.project.uploads.some(u=>u.hash)){
+       const bytes=await crypto.subtle.digest('SHA-256',await f.arrayBuffer());
+       const hash=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+       upload=state.project.uploads.find(u=>u.hash===hash);
+      }
+      if(!upload){
+       const start=performance.now();
+       const preview=f.size<100000?new Blob():await prepareImage(f);
+       const prepared=performance.now();
+       const result=await apiImage(f,preview);
+       performance.measure('forma.upload.prepare',{start,end:prepared});
+       performance.measure('forma.upload.request',{start:prepared,detail:{bytes:f.size+preview.size}});
+       upload=result.upload||result.project.uploads.find(u=>u.id===result.uploadedId);
+      }
+     }
+     completed.set(index,upload);
+    }catch(e){errors.push(f.name+' · '+friendly(e.message))}
+    counter.textContent=`已上传 ${completed.size} / ${files.length}`;
+   }
+  };
+  await Promise.all([worker(),worker()]);
+  for(const [,u] of [...completed].sort(([a],[b])=>a-b)){
+   if(!state.project.uploads.some(v=>v.id===u.id))state.project.uploads.push(u);
+   refs.add(u.id);
+  }
+  saveDraft();$('#error').textContent=errors.join('；');
+ }finally{
+  uploading=false;status.replaceChildren();urls.forEach(u=>URL.revokeObjectURL(u));render();
+ }
+}
 $('#file').onchange=e=>{const files=Array.from(e.target.files);e.target.value='';uploadFiles(files)};
 $('#chat').ondragover=e=>{e.preventDefault();$('#chat').classList.add('drag-over')};$('#chat').ondragleave=()=>$('#chat').classList.remove('drag-over');$('#chat').ondrop=e=>{e.preventDefault();$('#chat').classList.remove('drag-over');uploadFiles(Array.from(e.dataTransfer.files))};
 $('#prompt').onpaste=e=>{const files=Array.from(e.clipboardData.files);if(files.length){e.preventDefault();uploadFiles(files)}};
 $('#canvas').onclick=e=>{const retry=e.target.closest('[data-retry-job]');if(retry){if(!active()&&!mutating)action('continue-plan',{jobId:retry.dataset.retryJob,itemId:retry.dataset.item,requestId:crypto.randomUUID()});return}if(e.target.closest('.art-placeholder'))return;if(suppressCanvasClick){suppressCanvasClick=false;return}if(dragging)return;const art=e.target.closest('.art');if(art){const id=art.dataset.id;if(e.shiftKey||e.metaKey||e.ctrlKey){if(selectedIds.has(id))selectedIds.delete(id);else selectedIds.add(id)}else selectedIds=new Set([id]);selected=selectedIds.has(id)?id:[...selectedIds].at(-1)||''}else{selected='';selectedIds.clear()}syncSelection();render();editor()};
 $('#canvas').onpointerdown=e=>{
  if(e.button!==0||e.target.closest('.art-placeholder'))return;
- const title=e.target.closest('.art-title');
- if(title&&!active()){const art=title.closest('.art'),a=state.project.assets.find(a=>a.id===art.dataset.id),sx=e.clientX,sy=e.clientY,ox=a.x,oy=Math.max(160,a.y);title.setPointerCapture(e.pointerId);title.onpointermove=ev=>{if(Math.abs(ev.clientX-sx)+Math.abs(ev.clientY-sy)>4)dragging=true;a.x=Math.max(0,ox+(ev.clientX-sx)/scale);a.y=Math.max(160,oy+(ev.clientY-sy)/scale);art.style.left=a.x+'px';art.style.top=a.y+'px';positionSelectionToolbar()};title.onpointerup=()=>{title.onpointermove=null;title.onpointerup=null;if(dragging)action('edit',{id:a.id,position:{x:a.x,y:a.y}});setTimeout(()=>dragging=false,50)};return}
+ const art=e.target.closest('.art[data-id]');
+ if(art&&!active()&&!mutating&&!uploading&&!submitting){
+  const ids=selectedIds.has(art.dataset.id)?selectedIds:new Set([art.dataset.id]);
+  const all=[...$('#canvas').querySelectorAll('.art[data-id]')].map(el=>({
+   el,id:el.dataset.id,left:el.offsetLeft,top:el.offsetTop,right:el.offsetLeft+el.offsetWidth,bottom:el.offsetTop+el.offsetHeight
+  }));
+  const group=all.filter(r=>ids.has(r.id)),others=all.filter(r=>!ids.has(r.id));
+  const guides=[],sx=e.clientX,sy=e.clientY;
+  let move;
+  art.setPointerCapture(e.pointerId);
+  function clear(){for(const g of guides.splice(0))g.remove()}
+  art.onpointermove=ev=>{
+   if(!dragging&&Math.hypot(ev.clientX-sx,ev.clientY-sy)<4)return;
+   dragging=true;clear();
+   move=snapMove(group,others,(ev.clientX-sx)/scale,(ev.clientY-sy)/scale,scale,ev.altKey);
+   for(const r of group){r.el.style.left=r.left+move.x+'px';r.el.style.top=r.top+move.y+'px'}
+   for(const {axis,at,target} of move.guides){
+    const line=document.createElement('div'),vertical=axis==='left';
+    const lo=vertical?'top':'left',hi=vertical?'bottom':'right',shift=vertical?move.y:move.x;
+    const start=Math.min(target[lo],...group.map(r=>r[lo]+shift));
+    const end=Math.max(target[hi],...group.map(r=>r[hi]+shift));
+    line.className='snap-guide';line.style[axis]=at+'px';line.style[lo]=start+'px';
+    line.style[vertical?'height':'width']=(end-start)+'px';
+    $('#canvas').append(line);guides.push(line);
+   }
+   positionSelectionToolbar();
+  };
+  art.onpointerup=art.onpointercancel=art.onlostpointercapture=async ev=>{
+   art.onpointerup=art.onpointercancel=art.onpointermove=art.onlostpointercapture=null;clear();
+   if(!move)return;
+   dragging=false;suppressCanvasClick=true;setTimeout(()=>suppressCanvasClick=false,0);
+   if(ev.type!=='pointerup'||(!move.x&&!move.y)){render();return}
+   selectedIds=new Set(ids);selected=art.dataset.id;syncSelection();
+   const positions=group.map(r=>({id:r.id,x:r.left+move.x,y:r.top+move.y}));
+   if(!await action('move-assets',{positions}))render();
+   editor();
+  };
+  return;
+ }
  if(e.target.closest('.art'))return;
  const canvas=$('#canvas'),rect=canvas.getBoundingClientRect(),startX=(e.clientX-rect.left)/scale,startY=(e.clientY-rect.top)/scale;
  const box=document.createElement('div');box.className='selection-marquee';canvas.append(box);canvas.setPointerCapture(e.pointerId);let moved=false;
@@ -288,7 +414,12 @@ function zoom(delta){const rect=$('#viewport').getBoundingClientRect();setCanvas
 $('#viewport').addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();setCanvasScale(scale*Math.exp(-e.deltaY*.01),e.clientX,e.clientY)},{passive:false});
 $('#viewport').addEventListener('scroll',positionSelectionToolbar);
 window.addEventListener('resize',positionSelectionToolbar);
-async function refresh(){if(mutating||uploading||authRedirecting)return;const version=epoch;try{const next=await api('state'),signature=JSON.stringify(next);if(version!==epoch||mutating||uploading)return;refreshFailures=0;if($('#error').textContent==='连接暂时中断，正在尝试恢复…')$('#error').textContent='';if(signature!==last&&!dragging){const changed=state&&state.project.id!==next.project.id;state=next;last=signature;if(changed){selected='';selectedIds.clear();loadDraft();selectedIds=new Set(automatic);editor()}else selectedIds=new Set([...selectedIds].filter(id=>state.project.assets.some(a=>a.id===id)));render()}}catch(e){if(authRedirecting)return;if(++refreshFailures>=3)$('#error').textContent='连接暂时中断，正在尝试恢复…'}}
+async function refresh(){if(mutating||uploading||dragging||authRedirecting)return;const version=epoch;try{const params=new URLSearchParams();
+ if(state?.revision)params.set('since',state.revision);
+ if(state?.readOnly)params.set('view',state.project.id);
+ const next=await api('state?'+params);
+ if(!next){refreshFailures=0;if($('#error').textContent==='连接暂时中断，正在尝试恢复…')$('#error').textContent='';return}
+ const signature=JSON.stringify(next);if(version!==epoch||mutating||uploading)return;refreshFailures=0;if($('#error').textContent==='连接暂时中断，正在尝试恢复…')$('#error').textContent='';if(signature!==last&&!dragging){const changed=state&&state.project.id!==next.project.id;state=next;last=signature;if(changed){selected='';selectedIds.clear();loadDraft();selectedIds=new Set(automatic);editor()}else selectedIds=new Set([...selectedIds].filter(id=>state.project.assets.some(a=>a.id===id)));render()}}catch(e){if(authRedirecting)return;if(++refreshFailures>=3)$('#error').textContent='连接暂时中断，正在尝试恢复…'}}
 document.addEventListener('click',e=>{const ref=e.target.closest('[data-preview]');if(ref){const u=material(ref.dataset.preview);if(!u)return;$('#preview-title').textContent=u.label;$('#preview-content').innerHTML=u.kind==='document'?`<pre>${esc(u.text)}</pre>`:`<img src="${u.url}" alt="${esc(u.label)}">`;$('#reference-preview').showModal()}});
 $('#preview-close').onclick=()=>$('#reference-preview').close();$('#continue').onclick=()=>{const j=state.project.jobs.at(-1);if(!j||active())return;automatic.clear();refs=new Set(j.explicitSelection||j.selection||[]);field.value=readableText(j.text,[...refs].map(material));saveDraft();render();$('#prompt').focus()};
 setView(['work','projects','materials'].includes(location.hash.slice(1))?location.hash.slice(1):'home');await refresh();if(state){loadDraft();selectedIds=new Set(automatic);render();editor();if(view==='home')await freshHome();else if(view==='work')scrollMessagesToLatest()}setInterval(refresh,1500);setInterval(()=>{if(state)renderActivity()},1000);

@@ -53,6 +53,12 @@ test('完整反馈回合：上传参考图、生成、改图另存作品并导�
   const auditFile=path.join(dir,'audit',`${state.project.jobs.at(-1).id}.json`);const audit=JSON.parse(readFileSync(auditFile,'utf8'));
   assert.equal(statSync(auditFile).mode&0o777,0o600);assert.ok(audit.entries.some(e=>e.type==='image_request'&&e.prompt.includes('将背景改为浅蓝色，保持水杯外观')));assert.ok(audit.entries.some(e=>e.type==='task_finished'&&e.status==='completed'));
   assert.ok(!JSON.stringify(state).includes('将背景改为浅蓝色，保持水杯外观'));
+  const promptQuery=new URLSearchParams({project:state.project.id,job:state.project.jobs.at(-1).id,item:state.project.jobs.at(-1).plan.items[0].id});
+  const instruction=await api('image-prompt?'+promptQuery);
+  assert.deepEqual(Object.keys(instruction.data),['prompt']);
+  assert.match(instruction.data.prompt,/将背景改为浅蓝色/);
+  promptQuery.set('project','different');
+  assert.equal((await api('image-prompt?'+promptQuery)).status,404);
   assert.equal(imageCalls,2);assert.equal(editInputCount,1);assert.ok(brainCalls>=4);
   assert.deepEqual(state.project.jobs.at(-1).explicitSelection,[]);
   assert.equal(state.project.jobs.at(-1).plan.items[0].targetAssetId,asset.id);

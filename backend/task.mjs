@@ -1,3 +1,4 @@
+import {boundRequest,isOverflow,checkVisualFiles} from './context-budget.mjs';
 import {memoryInstructions,updateMemory,memoryFor,relevantProfiles} from './design-memory.mjs';
 import {deliverySummary} from './delivery-summary.mjs';
 import {planningInstructions,executionDirection} from './planning-instructions.mjs';
@@ -182,7 +183,9 @@ export function buildPlanningInput({project,job,dataDir,repairReason='',catalog=
  const brief=taskSnapshot(related.task)?.latestDesignRevision?.content||(!ensureCreativeTasks(project).length?project.brief||'':'');
  const current={contextSnapshot,productProfiles:relevantProfiles(project,[...selected]),brief,selection:[...selected],selectionSource:inherited.source,relatedTask:taskSnapshot(related.task),planChoices:(related.task?.revisions||[]).filter(r=>['analysis','design'].includes(r.kind)).slice(-20).map(r=>({revisionId:r.id,label:revisionLabel(r),sourceJobId:r.jobId,status:r.status})),directionChoices:directionOptions(related.task),uploads:catalog.uploads,assets:catalog.assets,routingContext:candidateContext};
  const seen=new Set();
- const imageContent=[...new Set([...selected,...contextSnapshot.historicalVisualIds])].flatMap(id=>{const upload=catalog.refs.find(u=>u.id===id);if(upload?.kind==='document')return [{type:'text',text:`参考文件 ID=${id}，${upload.label}\n${String(upload.text||'').slice(0,6000)}`}];const url=upload?.previewUrl||upload?.url;if(!url)return [];const file=path.join(dataDir,url.slice(1));if(!existsSync(file))return [];seen.add(id);const ext=path.extname(file);return [{type:'text',text:`${selected.has(id)?'本轮素材':'历史视觉参考（不可当作本轮产品或生图素材）'} ID=${id}，角色=${upload?.role||'reference'}`},{type:'image_url',image_url:{url:`data:image/${ext==='.jpg'?'jpeg':ext.slice(1)};base64,${readFileSync(file).toString('base64')}`}}]});
+ const visualIds=[...new Set([...selected,...contextSnapshot.historicalVisualIds])];
+ checkVisualFiles(visualIds.map(id=>catalog.refs.find(r=>r.id===id)),dataDir);
+ const imageContent=visualIds.flatMap(id=>{const upload=catalog.refs.find(u=>u.id===id);if(upload?.kind==='document')return [{type:'text',text:`参考文件 ID=${id}，${upload.label}\n${String(upload.text||'')}`}];const url=upload?.previewUrl||upload?.url;if(!url)return [];const file=path.join(dataDir,url.slice(1));if(!existsSync(file))return [];seen.add(id);const ext=path.extname(file);return [{type:'text',text:`${selected.has(id)?'本轮素材':'历史视觉参考（不可当作本轮产品或生图素材）'} ID=${id}，角色=${upload?.role||'reference'}`},{type:'image_url',image_url:{url:`data:image/${ext==='.jpg'?'jpeg':ext.slice(1)};base64,${readFileSync(file).toString('base64')}`}}]});
  return {seen,messages:[{role:'system',content:planningInstructions(memoryInstructions)},{role:'user',content:[{type:'text',text:JSON.stringify(current)+'\n用户需求：'+job.text+(repairReason?'\n上一版计划被执行门禁拒绝，必须修正：'+repairReason:'')},...imageContent]}],selectedIds:[...selected],relatedTaskId:related.task?.id||null,selectionSource:inherited.source,briefSource:related.task?.revisions?.length?'task_revision':brief?'legacy_project':'none',historyCount:contextSnapshot.recentTurns.length};
 }
 
@@ -190,6 +193,7 @@ async function requestPlan({project,job,env,budget,dataDir,fetcher,emit,signal,r
  const input=buildPlanningInput({project,job,dataDir,repairReason,catalog,contextSnapshot});
  const {messages,relatedTaskId,selectionSource,briefSource,historyCount=0}=input;
  if(repairReason&&!messages.some(message=>typeof message.content==='string'&&message.content.includes(repairReason)))messages.push({role:'user',content:`上一版输出需要修正：${repairReason}。只返回一个完整、合法的 JSON 对象，不要附加正文。`});
+ boundRequest(messages,[],trace);
  const payload={model:'glm-5.3-flash',messages,max_tokens:8192,reasoning_effort:'low',thinking:{type:'enabled',clear_thinking:false},stream:false};
  trace('planning_input',{purpose:'delivery_plan',retry:!!repairReason,repairReason,model:payload.model,parameters:{max_tokens:payload.max_tokens,reasoning_effort:payload.reasoning_effort,thinking:payload.thinking,stream:payload.stream},messages,contextSources:{briefSource,currentUserText:true,historyMessages:historyCount||contextSnapshot.recentTurns.length,sourceJobIds:contextSnapshot.recentTurns.map(t=>t.sourceJobId),selectedIds:job.selection||[],relatedTaskId,selectionSource,uploadMetadataCount:project.uploads?.length||0,assetMetadataCount:project.assets?.length||0}});
  const started=Date.now();const request=()=>fetcher('https://open.bigmodel.cn/api/paas/v4/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${env.ZHIPU_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(90000)]):AbortSignal.timeout(90000)});
@@ -199,11 +203,11 @@ async function requestPlan({project,job,env,budget,dataDir,fetcher,emit,signal,r
   try{response=await request();budget.finish(reservation,response.ok?'estimated':'uncertain');break}
   catch(error){budget.finish(reservation,'uncertain');if(signal?.aborted)throw error;const timedOut=error?.name==='TimeoutError'||error?.name==='AbortError';trace('planning_request_failed',{attempt,timedOut,error:String(error?.message||error).slice(0,200)});if(!timedOut||attempt===2)throw Error(timedOut?'规划服务连续超时，本轮没有调用生图。请稍后重试。':error.message);emit('planning','规划服务响应超时，正在重试一次')}
  }
- if(!response.ok){const error=await response.json().catch(()=>({}));trace('planning_provider_error',{model:payload.model,status:response.status,error});throw Error(`规划服务请求失败（HTTP ${response.status}）`)}
+ if(!response.ok){const error=await response.json().catch(()=>({}));trace('planning_provider_error',{model:payload.model,status:response.status,error});if(isOverflow(error.error))throw Error('本轮内容超过模型窗口，请减少参考资料后再试。');throw Error(`规划服务请求失败（HTTP ${response.status}）`)}
  let data;
  try{data=await response.json()}catch{throw Error('规划服务响应不是合法 JSON，本轮未保存方案或调用生图。')}
  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('规划服务响应结构无效，本轮未保存方案或调用生图。');
- trace('planning_output',{elapsedMs:Date.now()-started,model:payload.model,rawMessage:data.choices?.[0]?.message||null,usage:data.usage||null});job.usage.push({model:payload.model,...data.usage});return {...data.choices?.[0]?.message,seen:input.seen};
+ trace('planning_output',{elapsedMs:Date.now()-started,model:payload.model,rawMessage:data.choices?.[0]?.message||null,usage:data.usage||null});job.usage.push({model:payload.model,...data.usage,phase:'planning'});return {...data.choices?.[0]?.message,seen:input.seen};
 }
 
 export async function runTask({project,job,env,budget,dataDir,emit,persist,fetcher=fetch,signal,audit=()=>{},trace=()=>{}}){

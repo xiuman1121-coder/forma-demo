@@ -1,3 +1,5 @@
+import {thumbnail} from './backend/thumbnail.mjs';
+import {readFile} from 'node:fs/promises';
 import http from 'node:http';
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import path from 'node:path';
@@ -29,7 +31,8 @@ function initCanvas(){
  state.canvasRedo ||= [];
 }
 initCanvas();
-const persist=()=>writeJSON(path.join(dataDir,'project.json'),state);persist();
+let revision;
+const persist=()=>{writeJSON(path.join(dataDir,'project.json'),state);revision=randomUUID()};persist();
 function rememberCanvas(entry){
  state.canvasUndo.push(entry);
  state.canvasRedo=[];
@@ -39,7 +42,19 @@ function recordGeneration(job){
  if(ids.length)rememberCanvas({ids});
 }
 // A history entry describes the next action. Its inverse goes on the opposite stack.
-function applyCanvas({ids,group}){
+function applyCanvas({ids,group,positions}){
+ if(positions){
+  if(!Array.isArray(positions)||!positions.length||positions.length>state.assets.length)throw Error('位置无效');
+  const assets=new Map(state.assets.map(a=>[a.id,a])),seen=new Set();
+  const inverse=positions.map(({id,x,y})=>{
+   const a=assets.get(id);
+   if(!a||seen.has(id)||![x,y].every(v=>Number.isFinite(v)&&v>=0&&v<=100000))throw Error('位置无效');
+   seen.add(id);
+   return {id,x:a.x,y:a.y};
+  });
+  for(const {id,x,y} of positions)Object.assign(assets.get(id),{x,y});
+  return {positions:inverse};
+ }
  if(ids){
   const chosen=new Set(ids);
   if(!Array.isArray(ids)||!ids.length||chosen.size!==ids.length||ids.some(id=>typeof id!=='string'||!state.assets.some(asset=>asset.id===id)))throw Error('所选作品无效');
@@ -57,7 +72,7 @@ function applyCanvas({ids,group}){
 persist();
 const timestamp=value=>{const parsed=Date.parse(value||'');return Number.isFinite(parsed)?parsed:0};
 const lastConversationAt=project=>(project.jobs||[]).reduce((latest,job)=>Math.max(latest,timestamp(job.startedAt)),timestamp(project.createdAt));
-const snapshot=()=>({project:Object.fromEntries(Object.entries(state).filter(([k])=>!['archived','trash','removedAssets','canvasUndo','canvasRedo'].includes(k))),projects:[state,...state.archived].filter(p=>p.messages?.length||p.uploads?.length||p.assets?.length).sort((a,b)=>lastConversationAt(b)-lastConversationAt(a)||a.id.localeCompare(b.id)).map(p=>({id:p.id,title:p.title||'未命名项目',cover:p.assets?.at(-1)?.versions.at(-1)?.image||p.uploads?.[0]?.url,createdAt:p.createdAt||p.jobs?.[0]?.startedAt||p.assets?.[0]?.versions?.[0]?.at||null})),undoAssetsAvailable:!!state.canvasUndo.at(-1)?.group,canUndoCanvas:!!state.canvasUndo.length,canRedoCanvas:!!state.canvasRedo.length,budget:budget.snapshot(),configured:{brain:!!env.ZHIPU_API_KEY,image:!!env.ARK_API_KEY}});
+const snapshot=(current=state)=>({revision,readOnly:current!==state,ownerId:state.id,backgroundBusy:state.jobs.some(j=>j.status==='running'),project:Object.fromEntries(Object.entries(current).filter(([k])=>!['archived','trash','removedAssets','canvasUndo','canvasRedo'].includes(k))),projects:[state,...state.archived].filter(p=>p.messages?.length||p.uploads?.length||p.assets?.length).sort((a,b)=>lastConversationAt(b)-lastConversationAt(a)||a.id.localeCompare(b.id)).map(p=>({id:p.id,title:p.title||'未命名项目',cover:p.assets?.at(-1)?.versions.at(-1)?.image||p.uploads?.find(u=>u.previewUrl||u.url)?.previewUrl||p.uploads?.find(u=>u.url)?.url,createdAt:p.createdAt||p.jobs?.[0]?.startedAt||p.assets?.[0]?.versions?.[0]?.at||null})),undoAssetsAvailable:!!state.canvasUndo.at(-1)?.group,canUndoCanvas:!!state.canvasUndo.length,canRedoCanvas:!!state.canvasRedo.length,budget:budget.snapshot(),configured:{brain:!!env.ZHIPU_API_KEY,image:!!env.ARK_API_KEY}});
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.zip':'application/zip'};
 async function body(req){let data='';for await(const chunk of req){data+=chunk;if(data.length>32*1024*1024)throw Error('文件过大，图片请小于 8 MB')}let parsed;try{parsed=JSON.parse(data||'{}')}catch{throw Error('请求 JSON 格式无效')}if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error('请求 JSON 必须是对象');return parsed}
 async function rawBody(req,limit){const chunks=[];let length=0;for await(const chunk of req){length+=chunk.length;if(length>limit)throw Error('图片请小于 8 MB');chunks.push(chunk)}return Buffer.concat(chunks,length)}
@@ -90,7 +105,23 @@ return http.createServer(async(req,res)=>{
    }
    if(p==='/logout'&&req.method==='POST'){res.writeHead(303,{Location:'/login','Set-Cookie':auth.clear(secure),'Cache-Control':'no-store'});return res.end()}
   }
-  if(p==='/api/state'&&req.method==='GET')return json(200,snapshot());
+  if(p==='/api/image-prompt'&&req.method==='GET'){
+   const owner=[state,...state.archived].find(project=>project.id===url.searchParams.get('project'));
+   const job=owner?.jobs?.find(j=>j.id===url.searchParams.get('job'));
+   const item=job?.plan?.items?.find(i=>i.id===url.searchParams.get('item'));
+   if(!item||!/^[a-f0-9-]+$/i.test(job.id))return json(404,{error:'找不到对应作品'});
+   const record=readJSON(path.join(dataDir,'audit',job.id+'.json'),null);
+   const entry=record?.jobId===job.id&&record.projectId===owner.id&&record.entries?.find(e=>e.type==='image_request'&&e.planItemId===item.id);
+   if(!entry?.prompt)return json(404,{error:'本张没有可用的提示词记录'});
+   return json(200,{prompt:entry.prompt});
+  }
+  if(p==='/api/state'&&req.method==='GET'){
+   const view=url.searchParams.get('view');
+   const current=view&&view!==state.id?state.archived.find(a=>a.id===view):state;
+   if(!current)return json(404,{error:'项目不存在'});
+   if(url.searchParams.get('since')===revision){res.writeHead(204,{'Cache-Control':'no-store'});return res.end()}
+   return json(200,snapshot(current));
+  }
   if(p==='/api/upload-image'&&req.method==='POST'){
    if(req.headers['content-type']!=='application/octet-stream')return json(415,{error:'图片上传格式无效'});
    if(state.jobs.some(j=>j.status==='running'))return json(409,{error:'任务执行中，请稍后添加图片'});
@@ -98,17 +129,19 @@ return http.createServer(async(req,res)=>{
    const type=req.headers['x-forma-image-type'],previewLength=Number(req.headers['x-forma-preview-bytes']);
    if(!['image/png','image/jpeg','image/webp'].includes(type)||!Number.isSafeInteger(previewLength)||previewLength<0||previewLength>1024*1024)return json(400,{error:'图片格式无效'});
    const raw=await rawBody(req,9*1024*1024),bytes=raw.subarray(previewLength);
+   if(req.headers['x-forma-project-id']!==state.id||state.jobs.some(j=>j.status==='running'))return json(409,{error:'项目状态已变化，请重新上传'});
+   const uploaded=u=>json(200,req.headers['x-forma-compact']==='1'?{upload:u,uploadedId:u.id}:{...snapshot(),uploadedId:u.id});
    if(bytes.length<12||bytes.length>8*1024*1024||!validImage(bytes,type))return json(400,{error:'图片大小或格式无效'});
    const preview=raw.subarray(0,previewLength);
    if(previewLength&&!(preview[0]===255&&preview[1]===216))return json(400,{error:'预览图片格式无效'});
    const hash=createHash('sha256').update(bytes).digest('hex'),existing=state.uploads.find(u=>u.hash===hash);
-   if(existing)return json(200,{...snapshot(),uploadedId:existing.id});
+   if(existing)return uploaded(existing);
    const label=decodeURIComponent(String(req.headers['x-forma-file-name']||'参考图')).slice(0,120);
    const name=randomUUID()+'.'+({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[type]);
    writeFileSync(path.join(dataDir,'media',name),bytes,{mode:0o600});
    const upload={id:randomUUID(),kind:'image',hash,label,role:'reference',url:'/media/'+name};
    if(previewLength){const previewName=randomUUID()+'.jpg';writeFileSync(path.join(dataDir,'media',previewName),preview,{mode:0o600});upload.previewUrl='/media/'+previewName}
-   state.uploads.push(upload);persist();return json(200,{...snapshot(),uploadedId:upload.id});
+   state.uploads.push(upload);persist();return uploaded(upload);
   }
   if(p.startsWith('/api/')&&req.method==='POST'){
    if(!req.headers['content-type']?.startsWith('application/json'))return json(415,{error:'需要 JSON'});
@@ -140,10 +173,13 @@ return http.createServer(async(req,res)=>{
     const target=state.trash.find(a=>a.id===b.id);if(!target)return json(404,{error:'待恢复项目不存在'});
     state.trash=state.trash.filter(a=>a.id!==b.id);const {deletedAt,...restored}=target;state.archived.unshift(restored);persist();return json(200,snapshot());
    }
-   if(['/api/remove-assets','/api/undo-assets','/api/undo-canvas','/api/redo-canvas'].includes(p)){
+   if(['/api/move-assets','/api/remove-assets','/api/undo-assets','/api/undo-canvas','/api/redo-canvas'].includes(p)){
     if(active)return json(409,{error:'请等待当前创作完成后再操作画布'});
     if(b.projectId!==state.id)return json(409,{error:'请刷新当前项目后再操作'});
-    if(p==='/api/remove-assets'){
+    if(p==='/api/move-assets'){
+     if(!Array.isArray(b.positions))throw Error('位置无效');
+     rememberCanvas(applyCanvas({positions:b.positions}));
+    }else if(p==='/api/remove-assets'){
      if(!Array.isArray(b.ids))throw Error('所选作品无效');
      rememberCanvas(applyCanvas({ids:b.ids}));
     }else{
@@ -239,7 +275,16 @@ return http.createServer(async(req,res)=>{
   let target;
   if(/^\/media\/[a-f0-9-]+\.(png|jpg|webp|zip)$/.test(p))target=path.join(dataDir,p.slice(1));
   else {target=path.resolve(root,'.'+p);if(!target.startsWith(root+path.sep)&&target!==root)return json(403,{error:'路径不允许'});if(p.split('/').some(s=>s.startsWith('.')))return json(403,{error:'路径不允许'});if(p==='/studio'||p==='/')target=path.join(root,'studio.html');else if(!path.extname(p))target=path.join(root,'index.html')}
-  const bytes=readFileSync(target);const media=p.startsWith('/media/'),download=url.searchParams.has('download');res.writeHead(200,{'Content-Type':types[path.extname(target)]||'application/octet-stream','X-Content-Type-Options':'nosniff','Cache-Control':media&&!download?'private, max-age=86400, immutable':'no-store',...(download?{'Content-Disposition':`attachment; filename=forma-design${path.extname(target)}`}:{})});res.end(bytes);
+  const media=p.startsWith('/media/'),download=url.searchParams.has('download');
+  if(media&&!download&&url.searchParams.has('thumb')&&/\.(jpg|png|webp)$/.test(target)){
+   try{
+    const jpeg=await thumbnail(target);
+    res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=86400, immutable','X-Content-Type-Options':'nosniff'});
+    return res.end(jpeg);
+   }catch{ /* Fall back to the original if the platform codec is unavailable. */ }
+  }
+  const bytes=await readFile(target);
+  res.writeHead(200,{'Content-Type':types[path.extname(target)]||'application/octet-stream','X-Content-Type-Options':'nosniff','Cache-Control':media&&!download?'private, max-age=86400, immutable':'no-store',...(download?{'Content-Disposition':`attachment; filename=forma-design${path.extname(target)}`}:{})});res.end(bytes);
  }catch(e){json(400,{error:e.code==='ENOENT'?'文件不存在':e.message})}
 });
 }

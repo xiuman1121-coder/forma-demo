@@ -61,6 +61,7 @@ test('规划看到商品原图后，执行 Agent 和生图请求均收到同一�
   if(url.includes('volces')){sent=body;return {ok:true,json:async()=>({data:[{b64_json:image.toString('base64')}]})}}
   const reply=message=>({ok:true,json:async()=>({choices:[{message}]})});
   if(!body.tools)return reply({content:JSON.stringify({decision:{operation:'generate',relation:'new',materialRoles:{productIds:['cup']}},mode:'generate',items:[{purpose:'白底主图',referenceIds:['cup']}],memory:{visible:'米白提环透明杯身',changes:[{scope:'product',key:'容量',action:'set',quote:'容量500ml'}]}})});
+  assert.ok(!body.tools.some(t=>['restore_version','save_brief','edit_text'].includes(t.function.name)));
   context=JSON.parse(body.messages.find(m=>m.role==='user').content[0].text.split('\n用户需求：')[0]);
   return reply({tool_calls:[{id:'call',function:{name:'create_image',arguments:JSON.stringify({title:'白底主图',prompt:'给运动水杯做一张电商白底主图',reference_ids:['cup'],text_mode:'none'})}}]});
  };

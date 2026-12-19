@@ -18,8 +18,8 @@ for(const kind of ['upload','asset'])test(`裁切单张选中${kind==='upload'?'
   mkdirSync(path.join(dir,'media'));const filename=randomUUID()+'.png';copyFileSync(path.join(base,'dist/assets/a.png'),path.join(dir,'media',filename));
   const id='selected-image',url='/media/'+filename;
   const upload={id,kind:'image',label:'原图',url};
-  const asset={id,title:'画布原图',versions:[{image:url,layer:{text:''}}]};
-  const project={uploads:kind==='upload'?[upload]:[],assets:kind==='asset'?[asset]:[],messages:[],jobs:[]};
+  const asset={id,source:{referenceIds:['source']},title:'画布原图',versions:[{image:url,layer:{text:''}}]};
+  const project={uploads:kind==='upload'?[upload]:[{...upload,id:'source'}],assets:kind==='asset'?[asset]:[],messages:[],jobs:[]};
   const job={id:'crop',text:'把所选图片切成九宫格',selection:[id],usage:[],routingDecision:cropDecision,plan:{items:[]}};
   let calls=0;
   const fetcher=async(url,options)=>{

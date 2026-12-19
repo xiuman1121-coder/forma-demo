@@ -1,3 +1,4 @@
+import {boundRequest,isOverflow,checkVisualFiles} from './context-budget.mjs';
 import {rememberVisuals} from './design-memory.mjs';
 import {materialCatalog,withSources,IMAGE_INPUT_LIMIT} from './run-context.mjs';
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
@@ -90,6 +91,7 @@ export async function runAgent({project,job,catalog=materialCatalog(project),con
  const historyTaskId=job.contextTaskId||job.creativeTaskId;
  const taskJobIds=new Set((project.jobs||[]).filter(j=>j.creativeTaskId===historyTaskId).map(j=>j.id));
  const history=contextSnapshot?[]:project.messages.filter((m,i)=>!internalTexts.has(m.text)&&!(m.role==='assistant'&&internalTexts.has(project.messages[i-1]?.text))&&(!historyTaskId||taskJobIds.has(m.jobId))).slice(-10,-1).map(m=>({role:m.role==='user'?'user':'assistant',content:m.text.slice(0,3000)}));
+ checkVisualFiles([...chosen,...historicalRefs],dataDir);
  const historicalImages=historicalRefs.flatMap(r=>{try{return [{type:'text',text:`历史视觉参考 ID=${r.id}，${r.label||''}；只用于理解上一轮，不是本轮产品，也不能自动用于生图工具。`},{type:'image_url',image_url:{url:fileData(r.previewUrl||r.url)}}]}catch{return []}});
  const content=[{type:'text',text:JSON.stringify(context)+'\n用户需求：'+job.text},...chosen.flatMap(r=>r.kind==='document'?[{type:'text',text:`参考文件 ID=${r.id}，${r.label}\n${r.text}`}]:[{type:'text',text:`本轮素材 ID=${r.id}，${r.label||''}`},{type:'image_url',image_url:{url:fileData(r.previewUrl||r.url)}}]),...historicalImages];
  const paidImageAllowed=permitsPaidImage(job.routingDecision);
@@ -104,12 +106,16 @@ export async function runAgent({project,job,catalog=materialCatalog(project),con
  }
  const boundAspectRatio=requestedImageSize(job.originalText||job.text)?.ratio||null;
  if(boundAspectRatio)for(const name of ['create_image','edit_image']){const parameters=availableTools.find(t=>t.function.name===name)?.function.parameters;if(parameters){parameters.properties.aspect_ratio.enum=[boundAspectRatio];parameters.required.push('aspect_ratio')}}
- const cropSources=chosen.filter(r=>r.kind!=='document');availableTools.find(t=>t.function.name==='crop_image').function.parameters.properties.asset_id.enum=cropSources.map(r=>r.id);
+ const cropIds=job.explicitSelection?.length?job.explicitSelection:selected;
+ const cropSources=chosen.filter(r=>r.kind!=='document'&&cropIds.includes(r.id));availableTools.find(t=>t.function.name==='crop_image').function.parameters.properties.asset_id.enum=cropSources.map(r=>r.id);
  if(job.canSaveBrief===false||!permitsEffect(job.routingDecision,'save_brief'))availableTools.splice(availableTools.findIndex(t=>t.function.name==='save_brief'),1);
  if(job.taskType==='conversation')for(const name of ['edit_text','restore_version'])availableTools.splice(availableTools.findIndex(t=>t.function.name===name),1);
  if(!permitsEffect(job.routingDecision,'asset_write'))for(const name of ['edit_text','restore_version']){const index=availableTools.findIndex(t=>t.function.name===name);if(index>=0)availableTools.splice(index,1)}
  if(!permitsEffect(job.routingDecision,'local_image'))availableTools.splice(availableTools.findIndex(t=>t.function.name==='crop_image'),1);
- if(job.planItem)availableTools.splice(availableTools.findIndex(t=>t.function.name==='edit_text'),1);
+ if(job.planItem)for(const name of ['edit_text','restore_version','save_brief']){
+  const index=availableTools.findIndex(t=>t.function.name===name);
+  if(index>=0)availableTools.splice(index,1);
+ }
  const analysisInstruction=job.textDeliverable?'本轮需要交付文本分析、建议或设计方案。请观察所选图片，直接回答用户要求；无法从图中确认的事实应注明待确认。不要调用或承诺调用图像工具。保存摘要不等于交付分析。':job.clarificationQuestion?`本轮存在必要信息缺失。请明确询问这个阻塞问题：${job.clarificationQuestion}。不要只说稍后会分析。`:'';
  const messages=[{role:'system',content:instructions+'\n'+analysisInstruction},...history,{role:'user',content}];let imageAttempted=false,cropAttempted=false,missingToolCorrected=false,analysisCorrected=false,briefSaved=false,imagePromptCorrected=false;
  trace('agent_input',{planItemId:job.planItem?.id||null,taskType:job.taskType||null,contextSources:{projectBrief:!!context.brief,creativeTaskId:job.creativeTaskId||null,taskRevisionVersion:job.taskContext?.latestRevision?.version||null,confirmedRevisionId:job.taskContext?.confirmedRevisionId||null,historyCount:contextSnapshot?.recentTurns.length||history.length,sourceJobIds:contextSnapshot?.recentTurns.map(t=>t.sourceJobId)||[],selectedIds:effectiveSelection,selectedImageCount:chosen.filter(r=>r.kind!=='document').length,historicalVisualIds:historicalImages.length?historicalRefs.map(r=>r.id):[],planItem:!!job.planItem},messages,availableTools});
@@ -117,6 +123,7 @@ export async function runAgent({project,job,catalog=materialCatalog(project),con
   check();
   emit('planning',step?'根据工具结果继续处理':'理解需求与所选素材');
   const model='glm-5.3-flash';
+  boundRequest(messages,availableTools,trace);
   trace('agent_request',{planItemId:job.planItem?.id||null,step,model,messages,availableTools:availableTools.map(t=>t.function.name),toolChoice:'auto',maxTokens:8192,reasoningEffort:'low'});
   const started=Date.now();const request=()=>fetcher('https://open.bigmodel.cn/api/paas/v4/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${env.ZHIPU_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({model,messages,tools:availableTools,tool_choice:'auto',max_tokens:8192,reasoning_effort:'low',thinking:{type:'enabled',clear_thinking:false},stream:false}),signal:requestSignal(180000)});
   const reservation=budget.reserve(job.id,5);
@@ -128,6 +135,7 @@ export async function runAgent({project,job,catalog=materialCatalog(project),con
    const failure=await response.json().catch(()=>({})),code=String(failure.error?.code||'');
    emit('provider_error','理解服务请求失败',{status:response.status,code,message:String(failure.error?.message||'').replaceAll(env.ZHIPU_API_KEY||'__NO_KEY__','[已隐藏]').slice(0,300)});
    trace('agent_provider_error',{planItemId:job.planItem?.id||null,step,model,status:response.status,error:failure});
+   if(isOverflow(failure.error))throw Error('本轮内容超过模型窗口，请减少参考资料后再试。');
    if(!response.ok)throw Error(response.status===429?'理解模型当前拥堵或限流，需求与素材已保存。':`理解模型请求失败（HTTP ${response.status}），需求与素材已保存。`);
   }
   let result;
@@ -137,7 +145,7 @@ export async function runAgent({project,job,catalog=materialCatalog(project),con
   check();
   if(!msg)throw Error('理解模型未返回有效结果。');
   trace('agent_output',{elapsedMs:Date.now()-started,planItemId:job.planItem?.id||null,step,model,rawMessage:msg,usage:result.usage||null});
-  job.usage.push({model,...result.usage});persist();
+  job.usage.push({model,...result.usage,phase:'execution',planItemId:job.planItem?.id,step});persist();
   if(!msg.tool_calls?.length){
    if(job.planItem&&!imageAttempted){if(!missingToolCorrected){missingToolCorrected=true;audit('tool_missing',{planItemId:job.planItem.id,expectedTool:job.planItem.targetAssetId?'edit_image':'create_image',modelReplyLength:String(msg.content||'').length});emit('tool_missing','模型只回复文字，正在要求其执行图片工具',{planItemId:job.planItem.id});messages.push({role:'assistant',content:msg.content||''},{role:'user',content:`这是一项明确的图片任务。请立即调用 ${job.planItem.targetAssetId?'edit_image':'create_image'}；若不能调用则明确报错，不能只用文字声称完成。`});continue}throw Error('模型未调用图片工具，本张图片未生成。')}
    const visibleContent=cleanAssistantOutput(msg.content);
@@ -157,6 +165,7 @@ export async function runAgent({project,job,catalog=materialCatalog(project),con
     try{args=JSON.parse(call.function.arguments)}catch{throw Error('模型工具参数不是合法 JSON，本轮未发送生图请求。')}
     if(!args||typeof args!=='object'||Array.isArray(args))throw Error('模型工具参数必须是 JSON 对象，本轮未发送生图请求。');
     audit('tool_selected',{planItemId:job.planItem?.id||null,tool:name,args:safeArgs(name,args)});emit('tool',({save_brief:'整理需求',create_image:'准备生成图片',edit_image:'准备修改图片',crop_image:'裁切图片',edit_text:'更新文字图层',restore_version:'恢复历史版本'})[name]||'检查工具', {tool:name,args:safeArgs(name,args)});
+    if(job.planItem&&['restore_version','save_brief','edit_text'].includes(name))throw Error('单张图片任务不能修改历史版本、原图文字层或项目摘要。');
     if(job.planItem&&((job.planItem.targetAssetId&&name==='create_image')||(!job.planItem.targetAssetId&&name==='edit_image')))throw Error('模型选择的图像工具与任务类型不符，未发送生图请求。');
     if(!paidImageAllowed&&['create_image','edit_image'].includes(name))throw Error('普通对话不能执行付费生图工具；本轮未获付费生图授权。');
     if(name==='propose_pending_action'){
@@ -217,7 +226,7 @@ export async function runAgent({project,job,catalog=materialCatalog(project),con
      const validReferenceIds=referenceIds;
      const inputRefs=validReferenceIds.map(id=>{const r=refs.find(r=>r.id===id);if(!r||r.kind==='document'||!effectiveSelection.includes(id))throw Error('请使用本轮已提供的真实参考素材 ID');return r.url}).map(fileData);
      if(target)inputRefs.unshift(fileData(refs.find(r=>r.id===target.id).url));
-     check();const priceFen=imageReserveFen(env),reservation=budget.reserve(job.id,priceFen);try{audit('image_request',{planItemId:job.planItem?.id||null,tool:name,model:IMAGE_MODEL,prompt:args.prompt,targetAssetId:target?.id||null,referenceIds:validReferenceIds,referenceImageCount:inputRefs.length,reserveFen:priceFen})}catch(error){budget.finish(reservation,'released');throw error}imageAttempted=true;persist();emit('generating',`正在生成一张图片 · 按当前公开单价预留 ¥${(priceFen/100).toFixed(2)}`);
+     check();const priceFen=imageReserveFen(env),reservation=budget.reserve(job.id,priceFen);try{audit('image_request',{planItemId:job.planItem?.id||null,tool:name,model:IMAGE_MODEL,prompt:args.prompt,targetAssetId:target?.id||null,referenceIds:validReferenceIds,referenceImageCount:inputRefs.length,reserveFen:priceFen})}catch(error){budget.finish(reservation,'released');throw error}imageAttempted=true;persist();emit('generating','正在生成一张图片');
      const imageSize=finalSize?.size||'2K';
      trace('seedream_request',{snapshotId:contextSnapshot?.jobId,plannedReferenceIds:job.planItem?.referenceIds||job.selection,planItemId:job.planItem?.id||null,tool:name,model:IMAGE_MODEL,prompt:args.prompt,textMode:textIntent.mode,textContent:textIntent.content,aspectRatio:finalSize?.ratio||'auto',size:imageSize,responseFormat:'b64_json',stream:false,watermark:false,referenceIds:validReferenceIds,referenceImageCount:inputRefs.length,targetAssetId:target?.id||null,reserveFen:priceFen});
      try{
