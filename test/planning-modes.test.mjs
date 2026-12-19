@@ -20,3 +20,14 @@ test('借排版与风格延展按实际计划区分，重试沿用相同路径',
  assert.match(executionDirection(plan,plan.items[0]),/沿用指定/);
  assert.throws(()=>parsePlan(message('style_extension'),job,p),/风格延展计划/);
 });
+
+test('仅在明确生图决策一致时展开嵌套的 mode 对象',async()=>{
+ const {parsePlanningJSON}=await import('../backend/routing.mjs');
+ const plan={decision:{operation:'generate'},mode:{name:'generate',designMode:'layout_transfer',items:[{purpose:'主图'}]}};
+ const normalized=parsePlanningJSON(JSON.stringify(plan));
+ assert.equal(normalized.mode,'generate');
+ assert.equal(normalized.items[0].purpose,'主图');
+ assert.equal(normalized.designMode,'layout_transfer');
+ assert.equal(typeof parsePlanningJSON(JSON.stringify({...plan,items:[]})).mode,'object');
+ assert.equal(typeof parsePlanningJSON(JSON.stringify({...plan,decision:{operation:'read'}})).mode,'object');
+});

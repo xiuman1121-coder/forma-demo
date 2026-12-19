@@ -165,7 +165,7 @@ const server=http.createServer(async(req,res)=>{
    if(!['image/png','image/jpeg','image/webp'].includes(type)||!Number.isSafeInteger(previewLength)||previewLength<0||previewLength>1024*1024)return json(400,{error:'图片格式无效'});
    const raw=await rawBody(req,9*1024*1024),bytes=raw.subarray(previewLength);
    if(store.find(state.id)!==state||state.jobs.some(j=>j.status==='running'))return json(409,{error:'项目状态已变化，请重新上传'});
-   const uploaded=u=>json(200,req.headers['x-forma-compact']==='1'?{upload:u,uploadedId:u.id}:{...snapshot(),uploadedId:u.id});
+   const uploaded=u=>json(200,req.headers['x-forma-compact']==='1'?{upload:u,uploadedId:u.id,version:state.version,uploadCount:state.uploads.length}:{...snapshot(),uploadedId:u.id});
    if(bytes.length<12||bytes.length>8*1024*1024||!validImage(bytes,type))return json(400,{error:'图片大小或格式无效'});
    const preview=raw.subarray(0,previewLength);
    if(previewLength&&!(preview[0]===255&&preview[1]===216))return json(400,{error:'预览图片格式无效'});

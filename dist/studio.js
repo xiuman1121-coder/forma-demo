@@ -59,13 +59,14 @@ function runSummary(job){
   const restore=item.repair?.status==='accepted'&&state.project.assets.find(a=>a.id===item.assetId)?.versions.at(-1)?.image===item.repair.candidate;
   if(item.review)info.push(({ok:'预览质检未发现明显问题',checking:'正在检查成图',unavailable:'质检未完成，可自行检查',warning:'建议复核'})[item.review.status],...(item.review.issues||[]).map(i=>i.kind+' · '+i.detail));
   if(item.qualityFlags?.length&&item.review?.status!=='warning')info.push('发现完全相同的图片');
-  return `<li><strong>${item.order}. ${esc(item.purpose)}</strong>${[...new Set(info)].map(t=>`<div>${esc(t)}</div>`).join('')}
+  const key=job.id+'-design-'+item.id;
+  return `<li><details data-run="${esc(key)}" ${expandedRuns.get(key)?'open':''}><summary>${item.order}. ${esc(item.purpose)}</summary>${[...new Set(info)].map(t=>`<div>${esc(t)}</div>`).join('')}
    ${restore?`<button type="button" data-original="${esc(item.assetId)}" data-index="${item.repair.originalIndex}">恢复修复前版本</button>`:''}
-   ${prompt?`<details class="image-instruction" data-job="${esc(job.id)}" data-item="${esc(item.id)}" data-run="${esc(job.id+'-prompt-'+item.id)}" ${expandedRuns.get(job.id+'-prompt-'+item.id)?'open':''}><summary>查看生图提示词</summary><p>正在读取…</p></details>`:''}</li>`;
+   ${prompt?`<details class="image-instruction" data-job="${esc(job.id)}" data-item="${esc(item.id)}" data-run="${esc(job.id+'-prompt-'+item.id)}" ${expandedRuns.get(job.id+'-prompt-'+item.id)?'open':''}><summary>查看生图提示词</summary><p>正在读取…</p></details>`:''}</details></li>`;
  }).join('');
  return `<details class="run-summary" data-run="${esc(job.id+'-'+job.status)}" ${open?'open':''}>
   <summary><span class="activity-pulse ${running?'':'finished'}" aria-hidden="true"></span>${label} <span class="activity-time" ${running?'data-live-time':''}>${elapsed}</span>${status}${items.length&&running?` · ${completed}/${items.length} 张`:''}</summary>
-  <ol class="activity-timeline">${lines.map(line=>`<li>${esc(line)}</li>`).join('')}${[...new Set(notes)].map(t=>`<li>${esc(t)}</li>`).join('')}${steps}</ol></details>`;
+  <ol class="activity-timeline" tabindex="0">${lines.map(line=>`<li>${esc(line)}</li>`).join('')}${[...new Set(notes)].map(t=>`<li><details><summary>设计依据</summary>${esc(t)}</details></li>`).join('')}${steps}</ol></details>`;
 }
 $('#messages').addEventListener('toggle',event=>{
  const item=event.target;
@@ -88,7 +89,7 @@ function assistantText(m,p){const job=p.jobs.find(j=>j.id===m.jobId);if(job?.sta
 }if(job?.status==='completed'&&hasSavedImage(job,p)&&/(请稍等|稍后|马上|接下来|即将)/.test(m.text))return '图片已生成并保存到画布。你可以继续描述想调整的画面，也可以导出 PNG。';return friendly(m.text)}
 function friendly(text){if(/用量上限|安心体验/.test(text))return '图片服务已达到账号用量限制，暂时无法生成。你的需求和参考素材已保存。';if(/预算/.test(text))return '当前创作额度已达到上限，你的需求和参考素材已保存。';if(/HTTP|限流|拥堵|API Key|免费模型/.test(text))return '服务暂时繁忙，请稍后继续。你的需求和参考素材已保存。';return text}
 function displayAssistantText(text){return String(text??'').replace(/^\s{0,3}#{1,6}\s+/gm,'').replace(/\*\*([^*\n]+)\*\*/g,'$1').replace(/__([^_\n]+)__/g,'$1').replace(/^\s{0,3}[-*]\s+/gm,'• ').replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g,'$1（$2）')}
-function attachmentMarkup(u){return u.kind==='document'?`<span class="file-tile">▤<small>${esc(u.label)}</small></span>`:`<img src="${u.previewUrl||u.url}" alt="${esc(u.label)}">`}
+function attachmentMarkup(u){return u.kind==='document'?`<span class="file-tile">▤<small>${esc(u.label)}</small></span>`:`<img src="${localPreviews.get(u.id)||u.previewUrl||u.url+'?thumb=1'}" alt="${esc(u.label)}">`}
 function canvasPlaceholders(p){
  const job=p.jobs.at(-1);
  if(!job?.plan?.items?.length||!['running','partial','failed','cancelled','pending'].includes(job.status))return '';
@@ -120,10 +121,6 @@ function paintZoom(){
  $('#canvas').style.transform=`scale(${scale})`;
  $('#zoom').textContent=Math.round(scale*100)+'%';
 }
-const peek=document.createElement('div');
-peek.className='peek-bar';peek.hidden=true;
-$('#work-composer').before(peek);
-peek.onclick=e=>{if(e.target.closest('button'))openProject(peek.dataset.id,true)};
 function choiceMarkup(m,p){
  if(m.role!=='assistant')return '';
  const job=p.jobs.find(j=>j.id===m.jobId),card=job?.choice;
@@ -143,12 +140,10 @@ $('#messages').addEventListener('click',async e=>{
  finally{submitting=false;render()}
 });
 function render(){
- const background=state.projects.find(p=>p.id!==state.project.id&&p.running);
- peek.hidden=!background;
- if(background){peek.dataset.id=background.id;peek.innerHTML='其他项目正在创作 <button>返回创作</button>'}
+ const offsets=new Map([...document.querySelectorAll('.activity-timeline')].map(el=>[el.parentElement.dataset.run,el.scrollTop]));
  const p=state.project;
  if(selected&&!p.assets.some(a=>a.id===selected))selected='';
- $('#project-name').textContent=p.title||'未命名项目';$('#project-name').title=p.title||'未命名项目';const internal=new Set(p.jobs.filter(j=>/^(initial-verification|verification-schema-fixed)/.test(j.requestId||'')).map(j=>j.text));const scrollAtBottom=$('#messages').scrollHeight-$('#messages').scrollTop-$('#messages').clientHeight<90;const visibleMessages=p.messages.filter((m,i)=>!internal.has(m.text)&&!(m.role==='assistant'&&internal.has(p.messages[i-1]?.text)));$('#messages').innerHTML=visibleMessages.map(m=>choiceMarkup(m,p)||`<div class="message ${m.role}"><small>${m.role==='user'?'你':'Forma'}</small>${esc(m.role==='user'?readableText(m.text,m.attachments||[]):readableText(displayAssistantText(assistantText(m,p)),p.messages.find(u=>u.jobId===m.jobId&&u.role==='user')?.attachments||[]))}${m.role==='user'?`<div class="message-attachments">${(m.attachments||p.jobs.find(j=>j.id===m.jobId||j.text===m.text)?.selection?.map(id=>p.uploads.find(u=>u.id===id)).filter(Boolean)||[]).map(u=>`<button type="button" data-preview="${u.id}" title="${esc(u.label)}">${attachmentMarkup(u)}</button>`).join('')}</div>`:''}</div>${m.role==='user'?runSummary(p.jobs.find(j=>j.id===m.jobId)):''}`).join('');if(scrollAtBottom)$('#messages').scrollTop=$('#messages').scrollHeight;renderActivity();$('#send').disabled=active()||uploading||submitting;$('#file').disabled=active()||uploading||submitting;$('#stop').disabled=stopping;$('#stop').textContent=stopping?'正在停止…':'停止';$('#stop').hidden=state.readOnly||!active();$('#send').hidden=!!active();renderReferences();$('#continue').hidden=state.readOnly||hasSavedImage(p.jobs.at(-1),p)||!p.jobs.length||!['failed','cancelled','interrupted'].includes(p.jobs.at(-1).status);$('#count').textContent=p.assets.length?`${p.assets.length} 件作品`:'';
+ $('#project-name').textContent=p.title||'未命名项目';$('#project-name').title=p.title||'未命名项目';const internal=new Set(p.jobs.filter(j=>/^(initial-verification|verification-schema-fixed)/.test(j.requestId||'')).map(j=>j.text));const scrollAtBottom=$('#messages').scrollHeight-$('#messages').scrollTop-$('#messages').clientHeight<90;const visibleMessages=p.messages.filter((m,i)=>!internal.has(m.text)&&!(m.role==='assistant'&&internal.has(p.messages[i-1]?.text)));$('#messages').innerHTML=visibleMessages.map(m=>choiceMarkup(m,p)||`<div class="message ${m.role}"><small>${m.role==='user'?'你':'Forma'}</small>${esc(m.role==='user'?readableText(m.text,m.attachments||[]):readableText(displayAssistantText(assistantText(m,p)),p.messages.find(u=>u.jobId===m.jobId&&u.role==='user')?.attachments||[]))}${m.role==='user'?`<div class="message-attachments">${(m.attachments||p.jobs.find(j=>j.id===m.jobId||j.text===m.text)?.selection?.map(id=>p.uploads.find(u=>u.id===id)).filter(Boolean)||[]).map(u=>`<button type="button" data-preview="${u.id}" title="${esc(u.label)}">${attachmentMarkup(u)}</button>`).join('')}</div>`:''}</div>${m.role==='user'?runSummary(p.jobs.find(j=>j.id===m.jobId)):''}`).join('');for(const el of document.querySelectorAll('.activity-timeline'))el.scrollTop=offsets.get(el.parentElement.dataset.run)||0;if(scrollAtBottom)$('#messages').scrollTop=$('#messages').scrollHeight;renderActivity();$('#send').disabled=active()||uploading||submitting;$('#file').disabled=active()||uploading||submitting;$('#stop').disabled=stopping;$('#stop').textContent=stopping?'正在停止…':'停止';$('#stop').hidden=state.readOnly||!active();$('#send').hidden=!!active();renderReferences();$('#continue').hidden=state.readOnly||hasSavedImage(p.jobs.at(-1),p)||!p.jobs.length||!['failed','cancelled','interrupted'].includes(p.jobs.at(-1).status);$('#count').textContent=p.assets.length?`${p.assets.length} 件作品`:'';
 const placeholders=canvasPlaceholders(p);const planned=p.jobs.at(-1)?.plan?.items?.length?p.jobs.at(-1):null;const canContinuePlan=planned&&!active()&&planned.plan.items.filter(i=>i.status!=='completed').length>1;$('#plan').hidden=!canContinuePlan;$('#plan').innerHTML=canContinuePlan?`<button type="button" id="continue-plan" data-job="${planned.id}">继续全部未完成图片</button>`:'';$('#empty-chat').hidden=visibleMessages.length>0;$('#empty-canvas').hidden=p.assets.length>0||!!placeholders;
 $('#send').disabled ||= !$('#prompt').value.trim()&&!refs.size;
 $('#recent').innerHTML=(state.projects||[]).slice(0,8).map(p=>`<button data-project="${p.id}" class="${view==='work'&&p.id===state.project.id?'active':''}" ${view==='work'&&p.id===state.project.id?'aria-current="page"':''} title="${esc(p.title||'未命名项目')}">${esc(p.title||'未命名项目')}</button>`).join('');if(view==='projects'||view==='materials')renderLibrary();
@@ -331,7 +326,35 @@ let composingPrompt=false;
 $('#prompt').addEventListener('compositionstart',()=>{composingPrompt=true});
 $('#prompt').addEventListener('compositionend',()=>{composingPrompt=false});
 $('#prompt').addEventListener('keydown',e=>{if(e.key!=='Enter'||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey||e.isComposing||composingPrompt||e.keyCode===229)return;e.preventDefault();if(!e.repeat)$('#chat').requestSubmit()});
-async function prepareImage(f){const url=URL.createObjectURL(f),im=new Image();try{im.src=url;await im.decode();const scale=Math.min(1,1024/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(im.naturalWidth*scale));c.height=Math.max(1,Math.round(im.naturalHeight*scale));c.getContext('2d').drawImage(im,0,0,c.width,c.height);return await new Promise((resolve,reject)=>c.toBlob(blob=>blob?resolve(blob):reject(Error('预览图处理失败')),'image/jpeg',.8))}finally{URL.revokeObjectURL(url)}}
+const localPreviews=new Map();
+const uploadedHashes=new Map();
+async function prepareImage(file){
+ if(file.size<384*1024)return file;
+ const url=URL.createObjectURL(file);
+ try{
+  const image=new Image();
+  image.src=url;
+  await image.decode();
+  const canvas=document.createElement('canvas');
+  if(image.naturalWidth*image.naturalHeight>16000000)return file;
+  canvas.width=image.naturalWidth;
+  canvas.height=image.naturalHeight;
+  canvas.getContext('2d').drawImage(image,0,0);
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',0.94));
+  if(blob?.type==='image/webp'&&blob.size<file.size*0.8)return new File([blob],file.name,{type:blob.type});
+  return file;
+ }catch{return file}
+ finally{URL.revokeObjectURL(url)}
+}
+function rememberPreview(upload,file){
+ if(localPreviews.has(upload.id))return;
+ if(localPreviews.size>=12){
+  const oldest=localPreviews.keys().next().value;
+  URL.revokeObjectURL(localPreviews.get(oldest));
+  localPreviews.delete(oldest);
+ }
+ localPreviews.set(upload.id,URL.createObjectURL(file));
+}
 async function uploadFiles(files){
  if(!files.length||uploading||active()||submitting||mutating)return;
  uploading=true;
@@ -344,37 +367,47 @@ async function uploadFiles(files){
   });
   status.replaceChildren(...previews);
   const counter=document.createElement('span');status.append(counter);
-  counter.textContent='正在准备上传';
+  counter.textContent=files.length>1?'上传中 · '+files.length+' 个文件':'上传中';
   if(!await ensureHomeProject())return;
   const projectId=state.project.id;
+  let lastCount=0;
   const worker=async()=>{
    while(next<files.length){
     const index=next++,f=files[index],doc=/\.(txt|md)$/i.test(f.name);
     try{
      if((!doc&&!['image/png','image/jpeg','image/webp'].includes(f.type))||f.size>8*1024*1024)throw Error('支持 8 MB 以内的图片或 TXT、Markdown 文件');
-     let upload;
+     let upload,hash;
      if(doc){
       const result=await api('upload',{projectId,label:f.name,kind:'document',text:await f.text()});
+      if(result.project.uploads.length>=lastCount){lastCount=result.project.uploads.length;state.project.version=result.project.version}
       upload=result.project.uploads.find(u=>u.id===result.uploadedId);
      }else{
-      if(crypto.subtle&&state.project.uploads.some(u=>u.hash)){
+      if(crypto.subtle){
        const bytes=await crypto.subtle.digest('SHA-256',await f.arrayBuffer());
-       const hash=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
-       upload=state.project.uploads.find(u=>u.hash===hash);
+       hash=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+       upload=state.project.uploads.find(u=>u.hash===hash||u.id===uploadedHashes.get(hash));
       }
       if(!upload){
        const start=performance.now();
-       const preview=f.size<100000?new Blob():await prepareImage(f);
+       const file=await prepareImage(f);
        const prepared=performance.now();
-       const result=await apiImage(f,preview);
+       const result=await apiImage(file,new Blob());
+       if(result.version&&result.uploadCount>=lastCount){
+        lastCount=result.uploadCount;
+        state.project.version=result.version;
+       }
        performance.measure('forma.upload.prepare',{start,end:prepared});
-       performance.measure('forma.upload.request',{start:prepared,detail:{bytes:f.size+preview.size}});
+       performance.measure('forma.upload.request',{start:prepared,detail:{bytes:file.size,originalBytes:f.size}});
        upload=result.upload||result.project.uploads.find(u=>u.id===result.uploadedId);
       }
      }
+     if(!doc){
+      if(hash)uploadedHashes.set(hash,upload.id);
+      rememberPreview(upload,f);
+     }
      completed.set(index,upload);
     }catch(e){errors.push(f.name+' · '+friendly(e.message))}
-    counter.textContent=`已上传 ${completed.size} / ${files.length}`;
+    if(files.length>1)counter.textContent=`已上传 ${completed.size} / ${files.length}`;
    }
   };
   await Promise.all([worker(),worker()]);
@@ -382,7 +415,6 @@ async function uploadFiles(files){
    if(!state.project.uploads.some(v=>v.id===u.id))state.project.uploads.push(u);
    refs.add(u.id);
   }
-  if(completed.size){const snapshot=await api('state?project='+encodeURIComponent(projectId)).catch(()=>null);if(snapshot)state=snapshot;else delete state.project.version}
   saveDraft();$('#error').textContent=errors.join('；');
  }finally{
   uploading=false;status.replaceChildren();urls.forEach(u=>URL.revokeObjectURL(u));render();

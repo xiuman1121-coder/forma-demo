@@ -30,7 +30,21 @@ function leadingJsonEnd(raw){
  return -1;
 }
 
-export function parsePlanningJSON(content,{onRecovery=()=>{}}={}){
+export function parsePlanningJSON(content,options={}){
+ const parsed=decodePlan(content,options);
+ const mode=parsed?.mode;
+ if(!mode||typeof mode!=='object')return parsed;
+ const keys=['items','designMode','designSummary','deliverySpec','styleAnalysis'];
+ if(!['generate','edit'].includes(mode.name)||mode.name!==parsed.decision?.operation||
+    !Array.isArray(mode.items)||keys.some(k=>Object.hasOwn(parsed,k)&&Object.hasOwn(mode,k))||
+    Object.keys(mode).some(k=>k!=='name'&&!keys.includes(k)))return parsed;
+ const normalized={...parsed,mode:mode.name};
+ for(const key of keys)if(Object.hasOwn(mode,key))normalized[key]=mode[key];
+ options.onRecovery?.({kind:'nested_image_plan'});
+ return normalized;
+}
+
+function decodePlan(content,{onRecovery=()=>{}}={}){
  const raw=String(content||'').trim().replace(/^```(?:json)?\s*|\s*```$/g,'').trim();
  try{return JSON.parse(raw)}catch(originalError){
   try{

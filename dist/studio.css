@@ -134,8 +134,6 @@ header #project-name{display:block;flex:1;min-width:0;max-width:calc(100% - 90px
 .art[data-id]{touch-action:none;cursor:grab}
 .art[data-id]:active{cursor:grabbing}
 .snap-guide{position:absolute;background:#c75d8a;width:calc(1.5px / var(--zoom,1));height:calc(1.5px / var(--zoom,1));z-index:8;pointer-events:none}
-.peek-bar:not([hidden]){display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:#f1f4ed;border-radius:12px;font-size:13px}
-.peek-bar button{border:1px solid #d0d8c8;padding:8px;background:white;border-radius:8px}
 .run-summary{overflow-wrap:anywhere}
 .run-summary .image-instruction p{white-space:pre-wrap;line-height:1.65;background:#f3f5f0;border-radius:8px;padding:10px;margin:4px 0;user-select:text}
 .run-summary .image-instruction summary{color:#435f39}
@@ -147,3 +145,9 @@ header #project-name{display:block;flex:1;min-width:0;max-width:calc(100% - 90px
 .choice-card button{display:flex;align-items:center;gap:8px;padding:8px 12px;background:white;color:#30422b;border:1px solid #d6dece;border-radius:12px;font:inherit;font-size:14px;line-height:1.45;text-align:left;overflow-wrap:anywhere}
 .choice-card button:enabled:hover,.choice-card button.picked{background:#eef3e8;border-color:#88a078;opacity:1}
 .choice-card img{height:44px;width:44px;border-radius:6px;object-fit:contain}
+
+.run-summary .activity-timeline{max-height:min(32vh,260px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:0 8px 0 14px;overflow-wrap:anywhere}
+.run-summary .activity-timeline li::before{left:-12px}
+.activity-timeline details>summary{cursor:pointer;font-weight:500;color:#53634e}
+.activity-timeline details>div{padding:4px 0;color:#667160}
+.activity-timeline .image-instruction p{max-height:160px;overflow:auto}

@@ -38,7 +38,7 @@ original 其他新建任务。以用途决定信息层级，非电商场景不�
 图片任务用 designSummary 写一句自然的设计介绍，点明具体内容或改动，45 字以内，不报进度、不承诺验收。referenceIds 只从 selection 和本轮引用的 canvasIds 选。修改原图仅填 targetAssetId，额外图片按用途列举。每张最多 ${IMAGE_INPUT_LIMIT} 张输入（含目标），无法取舍时先澄清。`;
 
 const format = `【输出约定】
-始终包含 decision 和 mode。decision 字段为 goal、operation、relation、taskId、sourceJobId、sourceRevisionId、pendingActionId、reason、blockingQuestion、approval、materialRoles、responseType、canvasIds。权限由程序决定，不返回 stage 或 allowedEffects。缺少的 ID 用 null。mode 仅 generate 和 edit 同名，其余均为 conversation，items 为空数组。
+始终包含 decision 和 mode。decision 字段为 goal、operation、relation、taskId、sourceJobId、sourceRevisionId、pendingActionId、reason、blockingQuestion、approval、materialRoles、responseType、canvasIds。权限由程序决定，不返回 stage 或 allowedEffects。缺少的 ID 用 null。mode 必须是字符串。生成用 "generate"，修改用 "edit"，两者的 items、designMode、designSummary、deliverySpec、styleAnalysis 均与 mode 同级。其他操作用 "conversation" 和空 items 数组。
 仅图片任务额外给 designMode、designSummary、deliverySpec、styleAnalysis、items。以下字段按任务填写，无关项留空。
 deliverySpec={"platform":"","imageType":"","aspectRatio":""}
 styleAnalysis={"palette":"","lighting":"","mood":"","material":"","sourceScene":"","productIdentity":"只列可观察的外观事实","preserve":"","avoidCopy":""}
