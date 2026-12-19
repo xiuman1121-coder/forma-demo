@@ -112,3 +112,21 @@ header #project-name{display:block;flex:1;min-width:0;max-width:calc(100% - 90px
 #redo-canvas{margin-right:8px}
 @media(max-width:640px){.workspace nav{padding:0 8px}.workspace nav button{padding:4px 5px}#editor{gap:6px;padding-left:8px}#editor button{padding:6px 8px}}
 #viewport:focus{outline:none}
+
+/* Inline references use the same attachment order as the message. */
+#chat{position:relative}
+#uploads{padding-right:7px}
+#uploads .insert-ref{position:static;display:grid;justify-items:center;gap:3px;width:66px;height:auto;color:#43583c;background:#f1f4ed;border-radius:10px;padding:2px 2px 4px}
+#uploads .insert-ref:hover{background:#e0e9d9}
+#uploads .insert-ref small{font-size:11px}
+#uploads button[data-remove]{background:#fff;color:#42503e;border:1px solid #d5ddcc;line-height:14px}
+#mention-open{font-size:18px;background:transparent;color:#66785c;padding:2px 6px}
+#mention-open:hover,#mention-open[aria-expanded=true]{background:#edf2e8}
+#mention-menu{position:absolute;z-index:15;left:0;bottom:calc(100% + 6px);width:min(100%,380px);max-height:min(32vh,288px);padding:6px;border:1px solid #dce4d7;background:white;border-radius:14px;box-shadow:0 8px 30px #2636231c;overflow:auto}
+#mention-menu button{display:flex;width:100%;align-items:center;text-align:left;gap:10px;padding:6px 9px;border-radius:9px;background:transparent;font-size:13px;color:#253424}
+#mention-menu button:hover,#mention-menu [aria-selected=true]{background:#edf2e8}
+#mention-menu img{width:36px;height:36px;border-radius:5px;object-fit:cover}
+#mention-menu span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#mention-menu small{color:#65775d}
+#mention-menu>small{display:block;padding:10px}
+#editor #cite-selected{background:#eaf0e4;color:#42583c}

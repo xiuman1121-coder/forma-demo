@@ -168,8 +168,9 @@ return http.createServer(async(req,res)=>{
     if(typeof b.text!=='string'||!b.text.trim()||b.text.length>6000||typeof b.requestId!=='string')throw Error('需求格式无效');
     const supplied=Array.isArray(b.selection)?[...new Set(b.selection)]:[];
     if(supplied.some(id=>!state.uploads.some(u=>u.id===id)&&!state.assets.some(a=>a.id===id)))throw Error('参考素材不存在，请重新添加');
+    if(!previousPlan&&[...b.text.matchAll(/@图片(\d+)/g)].some(([,n])=>!supplied[Number(n)-1]))return json(400,{error:'引用的图片编号不存在，请用 @ 重新选择。'});
     const selection=supplied;
-    const job={startedAt:new Date().toISOString(),id:randomUUID(),requestId:b.requestId,text:b.text,explicitSelection:[...selection],selection,status:'pending',events:[],usage:[],technicalStatus:'pending',qualityStatus:'not_evaluated'};
+    const job={startedAt:new Date().toISOString(),id:randomUUID(),requestId:b.requestId,text:b.text,explicitSelection:[...(previousPlan?.explicitSelection||selection)],selection,status:'pending',events:[],usage:[],technicalStatus:'pending',qualityStatus:'not_evaluated'};
     if(previousPlan){job.plan=revisePlan(previousPlan.plan,[],previousPlan.id);
      if(b.itemId){
       job.retryItemId=b.itemId;

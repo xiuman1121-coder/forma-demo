@@ -145,3 +145,39 @@ test('Case 3：功能图最终生图 Prompt 原样保留 Agent 的三栏、道�
  ctx.project.uploads.push({id:uploadId,kind:'image',role:'product',label:'红色边柜',url:original});
  try{await ctx.run();const sent=ctx.entries.find(e=>e.type==='image_request').prompt;for(const value of ['浅色书籍','白色陶瓷餐具','浅色花瓶','绿植','颜色','木纹','结构','比例','Versatile Storage Solution','Open Shelf','Enclosed Cabinet','Spacious Top'])assert.ok(sent.includes(value),value);assert.ok(sent.startsWith('制作 1:1 功能信息图。'));assert.equal(imageCalls,1)}finally{ctx.close()}
 });
+
+test('画布排版引用与最近一组三张的第三张分别传入，编辑目标在火山请求中排第一',async()=>{
+ const poster=assetId, cup='cup-7';
+ let sent=false,worker;
+ const ctx=await setup({edit:true,planned:false,text:'参考 @图片1 排版，给最近三张的第三张杯子加七成水',fetcher:async(url,opt)=>{
+  const body=JSON.parse(opt.body);
+  if(url.includes('volces')){
+   sent=true;
+   assert.equal(body.image.length,2);
+   assert.equal(body.image[1].endsWith(image.toString('base64')),true);
+   assert.notEqual(body.image[0],body.image[1]);
+   return {ok:true,json:async()=>({data:[{b64_json:image.toString('base64')}]})};
+  }
+  if(body.messages.some(m=>m.role==='tool'))return reply({content:'完成'});
+  const parts=body.messages.find(m=>m.role==='user').content;
+  const input=JSON.parse(parts[0].text.split('\n用户需求：')[0]);
+  assert.equal(input.contextSnapshot.current.mentions[0].id,poster);
+  if(!body.tools){
+   const chosen=input.contextSnapshot.canvasBatches.at(-1).works.find(w=>w.order===3);
+   assert.equal(chosen.assetId,cup);
+   return reply({content:JSON.stringify({decision:{operation:'edit',relation:'new',canvasIds:[cup]},mode:'edit',items:[{targetAssetId:cup,referenceIds:[poster],referenceUses:[{id:poster,use:'仅参考排版'}]}]})});
+  }
+  worker=input;
+  assert.equal(parts.filter(p=>p.type==='image_url').length,2);
+  return reply(toolCall('edit_image',{asset_id:cup,prompt:'修改杯子水位，排版参考另一张图片',reference_ids:[poster],text_mode:'preserve'}));
+ }});
+ try{
+  writeFileSync(path.join(ctx.dir,'media','cup.png'),readFileSync(path.join(base,'dist/assets/b.png')));
+  ctx.project.assets.push(...['cup-5','cup-6',cup].map((id,i)=>({...asset(),id,source:{batchId:'sports',planOrder:i+1},versions:[{image:'/media/cup.png'}]})));
+  await ctx.run();
+  assert.ok(sent);
+  assert.equal(worker.planItem.referenceUses[0].use,'仅参考排版');
+  assert.equal(ctx.job.plan.items[0].status,'completed',ctx.job.plan.items[0].error);
+  assert.equal(ctx.project.assets.at(-1).source.parentAssetId,cup);
+ }finally{ctx.close()}
+});

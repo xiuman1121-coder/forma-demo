@@ -42,7 +42,7 @@ function renderActivity(){
  if(live&&job?.status==='running')live.textContent=elapsedLabel(job);
 }
 function saveDraft(){if(state)sessionStorage.setItem('forma-draft-'+state.project.id,JSON.stringify({text:$('#prompt').value,refs:[...refs]}))}
-function loadDraft(){let d={};try{d=JSON.parse(sessionStorage.getItem('forma-draft-'+state.project.id)||'{}')}catch{sessionStorage.removeItem('forma-draft-'+state.project.id)}$('#prompt').value=typeof d?.text==='string'?d.text:'';refs=new Set(Array.isArray(d?.refs)?d.refs:[])}
+function loadDraft(){closeMenu();let d={};try{d=JSON.parse(sessionStorage.getItem('forma-draft-'+state.project.id)||'{}')}catch{sessionStorage.removeItem('forma-draft-'+state.project.id)}$('#prompt').value=typeof d?.text==='string'?d.text:'';refs=new Set(Array.isArray(d?.refs)?d.refs:[])}
 async function action(path,body){epoch++;mutating++;try{$('#error').textContent='';state=await api(path,{projectId:state?.project.id,...body});last=JSON.stringify(state);render();return true}catch(e){$('#error').textContent=friendly(e.message);return false}finally{mutating--}}
 function hasSavedImage(job,p){return !!job&&(job.delivery?.delivered>0||p?.assets.some(a=>a.source?.jobId===job.id||a.versions?.some(v=>v.source?.jobId===job.id)))}
 function assistantText(m,p){const job=p.jobs.find(j=>j.id===m.jobId);if(job?.status==='partial'&&job.delivery?.delivered>0&&job.delivery?.delivered<job.delivery?.planned&&!job.cancelled){
@@ -85,7 +85,7 @@ function paintZoom(){
 }
 function render(){const p=state.project;
  if(selected&&!p.assets.some(a=>a.id===selected))selected='';
- $('#project-name').textContent=p.title||'未命名项目';$('#project-name').title=p.title||'未命名项目';const internal=new Set(p.jobs.filter(j=>/^(initial-verification|verification-schema-fixed)/.test(j.requestId||'')).map(j=>j.text));const scrollAtBottom=$('#messages').scrollHeight-$('#messages').scrollTop-$('#messages').clientHeight<90;const visibleMessages=p.messages.filter((m,i)=>!internal.has(m.text)&&!(m.role==='assistant'&&internal.has(p.messages[i-1]?.text)));$('#messages').innerHTML=visibleMessages.map(m=>`<div class="message ${m.role}"><small>${m.role==='user'?'你':'Forma'}</small>${esc(m.role==='user'?m.text:displayAssistantText(assistantText(m,p)))}${m.role==='user'?`<div class="message-attachments">${(m.attachments||p.jobs.find(j=>j.id===m.jobId||j.text===m.text)?.selection?.map(id=>p.uploads.find(u=>u.id===id)).filter(Boolean)||[]).map(u=>`<button type="button" data-preview="${u.id}" title="${esc(u.label)}">${attachmentMarkup(u)}</button>`).join('')}</div>`:''}</div>${m.role==='user'?runSummary(p.jobs.find(j=>j.id===m.jobId)):''}`).join('');if(scrollAtBottom)$('#messages').scrollTop=$('#messages').scrollHeight;renderActivity();$('#send').disabled=active()||uploading||submitting;$('#file').disabled=active()||uploading||submitting;$('#stop').disabled=stopping;$('#stop').textContent=stopping?'正在停止…':'停止';$('#stop').hidden=!active();$('#send').hidden=!!active();$('#uploads').innerHTML=p.uploads.filter(u=>refs.has(u.id)).map(u=>`<div class="attachment">${attachmentMarkup(u)}<button type="button" data-remove="${u.id}" aria-label="移除参考图 ${esc(u.label)}">×</button>${u.kind==='image'?`<select data-role="${u.id}" aria-label="${esc(u.label)} 的用途"><option value="reference" ${!u.role||u.role==='reference'?'selected':''}>参考图</option><option value="product" ${u.role==='product'?'selected':''}>产品图</option><option value="style" ${u.role==='style'?'selected':''}>风格图</option></select>`:''}</div>`).join('');$('#continue').hidden=hasSavedImage(p.jobs.at(-1),p)||!p.jobs.length||!['failed','cancelled','interrupted'].includes(p.jobs.at(-1).status);$('#count').textContent=p.assets.length?`${p.assets.length} 件作品`:'';
+ $('#project-name').textContent=p.title||'未命名项目';$('#project-name').title=p.title||'未命名项目';const internal=new Set(p.jobs.filter(j=>/^(initial-verification|verification-schema-fixed)/.test(j.requestId||'')).map(j=>j.text));const scrollAtBottom=$('#messages').scrollHeight-$('#messages').scrollTop-$('#messages').clientHeight<90;const visibleMessages=p.messages.filter((m,i)=>!internal.has(m.text)&&!(m.role==='assistant'&&internal.has(p.messages[i-1]?.text)));$('#messages').innerHTML=visibleMessages.map(m=>`<div class="message ${m.role}"><small>${m.role==='user'?'你':'Forma'}</small>${esc(m.role==='user'?m.text:displayAssistantText(assistantText(m,p)))}${m.role==='user'?`<div class="message-attachments">${(m.attachments||p.jobs.find(j=>j.id===m.jobId||j.text===m.text)?.selection?.map(id=>p.uploads.find(u=>u.id===id)).filter(Boolean)||[]).map(u=>`<button type="button" data-preview="${u.id}" title="${esc(u.label)}">${attachmentMarkup(u)}</button>`).join('')}</div>`:''}</div>${m.role==='user'?runSummary(p.jobs.find(j=>j.id===m.jobId)):''}`).join('');if(scrollAtBottom)$('#messages').scrollTop=$('#messages').scrollHeight;renderActivity();$('#send').disabled=active()||uploading||submitting;$('#file').disabled=active()||uploading||submitting;$('#stop').disabled=stopping;$('#stop').textContent=stopping?'正在停止…':'停止';$('#stop').hidden=!active();$('#send').hidden=!!active();renderReferences();$('#continue').hidden=hasSavedImage(p.jobs.at(-1),p)||!p.jobs.length||!['failed','cancelled','interrupted'].includes(p.jobs.at(-1).status);$('#count').textContent=p.assets.length?`${p.assets.length} 件作品`:'';
 const placeholders=canvasPlaceholders(p);const planned=p.jobs.at(-1)?.plan?.items?.length?p.jobs.at(-1):null;const canContinuePlan=planned&&!active()&&planned.plan.items.filter(i=>i.status!=='completed').length>1;$('#plan').hidden=!canContinuePlan;$('#plan').innerHTML=canContinuePlan?`<button type="button" id="continue-plan" data-job="${planned.id}">继续全部未完成图片</button>`:'';$('#empty-chat').hidden=visibleMessages.length>0;$('#empty-canvas').hidden=p.assets.length>0||!!placeholders;
 $('#send').disabled ||= !$('#prompt').value.trim()&&!refs.size;
 $('#recent').innerHTML=(state.projects||[]).slice(0,8).map(p=>`<button data-project="${p.id}" class="${view==='work'&&p.id===state.project.id?'active':''}" ${view==='work'&&p.id===state.project.id?'aria-current="page"':''} title="${esc(p.title||'未命名项目')}">${esc(p.title||'未命名项目')}</button>`).join('');if(view==='projects'||view==='materials')renderLibrary();
@@ -110,7 +110,7 @@ function positionSelectionToolbar(){
  outline.hidden=cards.length<2;
  if(!outline.hidden){outline.style.left=left-box.left+'px';outline.style.top=top-box.top+'px';outline.style.width=right-left+'px';outline.style.height=bottom-top+'px'}
 }
-function editor(){const toolbar=$('#editor');if(!selectedIds.size){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span><button type="button" id="download-selected" aria-label="下载已选作品">↓ 下载</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品">删除</button>`;$('#download-selected').onclick=()=>downloadSelected().catch(()=>$('#error').textContent='导出失败，请重试。');$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
+function editor(){const toolbar=$('#editor');if(!selectedIds.size){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span><button type="button" id="cite-selected">@ 引用</button><button type="button" id="download-selected" aria-label="下载已选作品">↓ 下载</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品">删除</button>`;$('#cite-selected').onclick=()=>insertReferences([...selectedIds]);$('#download-selected').onclick=()=>downloadSelected().catch(()=>$('#error').textContent='导出失败，请重试。');$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
 let toastTimer;
 async function changeCanvas(path,body={}){
  if(!state||active()||mutating||submitting||uploading||dragging)return;
@@ -157,8 +157,91 @@ document.addEventListener('keydown',event=>{
  }
 });
 $('#new-project').onclick=async()=>{if(uploading){$('#error').textContent='图片上传中，请稍候。';return}if(active()){setView('work');$('#error').textContent='请先等待当前创作完成。';return}saveDraft();if(!await action('new',{}))return;refs.clear();selected='';selectedIds.clear();$('#prompt').value='';render();editor();setView('work');$('#prompt').focus()};$('#undo-delete-button').onclick=async()=>{if(!deletedProjectId)return;const id=deletedProjectId;if(await action('restore',{id})){deletedProjectId='';$('#undo-delete').hidden=true;renderLibrary()}};
-$('#chat').onsubmit=async e=>{e.preventDefault();if(uploading||active()||submitting)return;const text=$('#prompt').value.trim()||([...refs].length?'请先看看我上传的素材，帮我梳理可以做什么，并问我下一步想怎么设计。':'');if(!text)return;submitting=true;if(!await ensureHomeProject()){submitting=false;return}saveDraft();render();const ok=await action('run',{text,selection:[...refs,...(selected?[selected]:[])],requestId:crypto.randomUUID()});submitting=false;if(ok){$('#prompt').value='';refs.clear();saveDraft();setView('work');$('#viewport').focus({preventScroll:true});$('#messages').scrollTop=$('#messages').scrollHeight}render()};
+$('#chat').onsubmit=async e=>{e.preventDefault();if(uploading||active()||submitting)return;const text=$('#prompt').value.trim()||([...refs].length?'请先看看我上传的素材，帮我梳理可以做什么，并问我下一步想怎么设计。':'');if(!text)return;closeMenu();
+ if([...refs].some(id=>!material(id))){$('#error').textContent='引用已失效，请移除或恢复对应作品。';return}
+ if([...text.matchAll(/@图片(\d+)/g)].some(([,n])=>Number(n)<1||Number(n)>refs.size)){$('#error').textContent='找不到对应的图片编号，请输入 @ 选择图片。';return}
+ submitting=true;if(!await ensureHomeProject()){submitting=false;return}saveDraft();render();const ok=await action('run',{text,selection:[...refs],requestId:crypto.randomUUID()});submitting=false;if(ok){$('#prompt').value='';refs.clear();saveDraft();setView('work');$('#viewport').focus({preventScroll:true});$('#messages').scrollTop=$('#messages').scrollHeight}render()};
 $('#stop').onclick=async()=>{if(stopping)return;const job=state.project.jobs.find(j=>j.status==='running');if(!job)return;stopping=true;render();await action('cancel',{jobId:job.id});stopping=false;render()};
+// The ordered attachment list is the source of truth for @图片N in this message.
+const field=$('#prompt'), menu=$('#mention-menu');
+let menuIds=[],highlight=0,replaceAt=-1;
+function material(id){
+ const p=state.project, a=p.assets.find(a=>a.id===id);
+ return a?{id,label:a.title,url:a.versions.at(-1).image}:p.uploads.find(u=>u.id===id);
+}
+function renderReferences(){
+ $('#uploads').innerHTML=[...refs].map((id,i)=>{
+  const u=material(id), label=esc(u?.label||'引用已失效');
+  return `<div class="attachment"><button class="insert-ref" type="button" data-insert="${esc(id)}" title="${label} · 插入引用" ${u?'':'disabled'}>${u?attachmentMarkup(u):'<span>已移除</span>'}<small>@图片${i+1}</small></button><button type="button" data-remove="${esc(id)}" aria-label="移除引用 ${label}">×</button></div>`;
+ }).join('');
+ $('#mention-open').disabled=uploading||submitting;
+}
+function closeMenu(){
+ menu.hidden=true; menuIds=[]; replaceAt=-1;
+ field.removeAttribute('aria-activedescendant');
+ $('#mention-open').setAttribute('aria-expanded','false');
+}
+function insertReferences(ids){
+ if(submitting||uploading||!state)return;
+ const names=[];
+ for(const id of ids){
+  if(!material(id))continue;
+  refs.add(id);
+  names.push('@图片'+([...refs].indexOf(id)+1));
+ }
+ if(!names.length)return;
+ const start=replaceAt>=0?replaceAt:field.selectionStart;
+ field.setRangeText(names.join(' ')+' ',start,field.selectionEnd,'end');
+ closeMenu();saveDraft();render();field.focus();
+}
+function removeReference(id){
+ const n=[...refs].indexOf(id)+1;
+ if(!n||submitting)return;
+ refs.delete(id);
+ field.value=field.value.replace(/@图片(\d+)/g,(token,i)=>Number(i)===n?'':Number(i)>n?'@图片'+(Number(i)-1):token);
+ closeMenu();saveDraft();render();field.focus();
+}
+function highlightChoice(i){
+ highlight=i;
+ for(const [j,row] of [...menu.querySelectorAll('button')].entries())row.setAttribute('aria-selected',String(i===j));
+ const row=$('#choice-'+i);
+ if(row){field.setAttribute('aria-activedescendant',row.id);row.scrollIntoView({block:'nearest'})}
+}
+function openMenu(at=-1){
+ if(!state||uploading||submitting)return;
+ replaceAt=at;
+ const p=state.project, assets=p.assets.map(a=>a.id), uploads=p.uploads.map(u=>u.id);
+ menuIds=[...new Set([...refs,...assets.slice().reverse(),...uploads.slice().reverse()])].filter(id=>material(id));
+ menu.innerHTML=menuIds.length?menuIds.map((id,i)=>{
+  const u=material(id), selected=[...refs].indexOf(id), order=assets.indexOf(id);
+  const hint=selected>=0?'@图片'+(selected+1):order>=0?'画布 '+(order+1):'上传';
+  return `<button type="button" role="option" id="choice-${i}" data-choice="${i}">${u.kind==='document'?'文档':`<img loading="lazy" alt="" src="${esc(u.previewUrl||u.url)}">`}<span>${esc(u.label)}</span><small>${hint}</small></button>`;
+ }).join(''):'<small>请先添加图片，或在已有项目中引用画布作品</small>';
+ menu.hidden=false;$('#mention-open').setAttribute('aria-expanded','true');highlightChoice(0);
+}
+$('#mention-open').onclick=()=>{field.focus();if(menu.hidden)openMenu(field.value[field.selectionStart-1]==='@'?field.selectionStart-1:-1);else closeMenu()};
+menu.onmousedown=e=>e.preventDefault();
+menu.onclick=e=>{const row=e.target.closest('[data-choice]');if(row)insertReferences([menuIds[Number(row.dataset.choice)]])};
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('#mention-menu,#mention-open'))closeMenu()});
+field.addEventListener('input',e=>{
+ if(!e.isComposing&&field.value[field.selectionStart-1]==='@')openMenu(field.selectionStart-1);
+ else closeMenu();
+});
+field.addEventListener('keydown',e=>{
+ if(menu.hidden||e.isComposing||e.keyCode===229)return;
+ if(e.key==='Escape'||e.key==='Tab'){closeMenu();return}
+ if(!menuIds.length){if(e.key==='Enter'){e.preventDefault();e.stopImmediatePropagation();closeMenu()}return}
+ if(!['Enter','ArrowDown','ArrowUp'].includes(e.key)){if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key))closeMenu();return}
+ e.preventDefault();e.stopImmediatePropagation();
+ if(e.key==='Enter')insertReferences([menuIds[highlight]]);
+ else highlightChoice((highlight+(e.key==='ArrowDown'?1:-1)+menuIds.length)%menuIds.length);
+});
+$('#uploads').onclick=e=>{
+ const remove=e.target.closest('[data-remove]'), insert=e.target.closest('[data-insert]');
+ if(remove)removeReference(remove.dataset.remove);
+ else if(insert)insertReferences([insert.dataset.insert]);
+};
+
 $('#prompt').addEventListener('input',()=>{saveDraft();if(state)render()});
 let composingPrompt=false;
 $('#prompt').addEventListener('compositionstart',()=>{composingPrompt=true});
@@ -169,7 +252,6 @@ async function uploadFiles(files){if(uploading||active()||submitting)return;if(!
 $('#file').onchange=e=>{const files=Array.from(e.target.files);e.target.value='';uploadFiles(files)};
 $('#chat').ondragover=e=>{e.preventDefault();$('#chat').classList.add('drag-over')};$('#chat').ondragleave=()=>$('#chat').classList.remove('drag-over');$('#chat').ondrop=e=>{e.preventDefault();$('#chat').classList.remove('drag-over');uploadFiles(Array.from(e.dataTransfer.files))};
 $('#prompt').onpaste=e=>{const files=Array.from(e.clipboardData.files);if(files.length){e.preventDefault();uploadFiles(files)}};
-$('#uploads').onclick=e=>{const id=e.target.closest('[data-remove]')?.dataset.remove;if(id){refs.delete(id);saveDraft();render()}};
 $('#canvas').onclick=e=>{const retry=e.target.closest('[data-retry-job]');if(retry){if(!active()&&!mutating)action('continue-plan',{jobId:retry.dataset.retryJob,itemId:retry.dataset.item,requestId:crypto.randomUUID()});return}if(e.target.closest('.art-placeholder'))return;if(suppressCanvasClick){suppressCanvasClick=false;return}if(dragging)return;const art=e.target.closest('.art');if(art){const id=art.dataset.id;if(e.shiftKey||e.metaKey||e.ctrlKey){if(selectedIds.has(id))selectedIds.delete(id);else selectedIds.add(id)}else selectedIds=new Set([id]);selected=selectedIds.has(id)?id:[...selectedIds].at(-1)||''}else{selected='';selectedIds.clear()}render();editor()};
 $('#canvas').onpointerdown=e=>{
  if(e.button!==0||e.target.closest('.art-placeholder'))return;
@@ -188,10 +270,9 @@ $('#viewport').addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey)return;e.p
 $('#viewport').addEventListener('scroll',positionSelectionToolbar);
 window.addEventListener('resize',positionSelectionToolbar);
 async function refresh(){if(mutating||uploading||authRedirecting)return;const version=epoch;try{const next=await api('state'),signature=JSON.stringify(next);if(version!==epoch||mutating||uploading)return;refreshFailures=0;if($('#error').textContent==='连接暂时中断，正在尝试恢复…')$('#error').textContent='';if(signature!==last&&!dragging){const changed=state&&state.project.id!==next.project.id;state=next;last=signature;if(changed){selected='';selectedIds.clear();loadDraft();editor()}else selectedIds=new Set([...selectedIds].filter(id=>state.project.assets.some(a=>a.id===id)));render()}}catch(e){if(authRedirecting)return;if(++refreshFailures>=3)$('#error').textContent='连接暂时中断，正在尝试恢复…'}}
-document.addEventListener('click',e=>{const ref=e.target.closest('[data-preview]');if(ref){const u=state.project.uploads.find(u=>u.id===ref.dataset.preview);if(!u)return;$('#preview-title').textContent=u.label;$('#preview-content').innerHTML=u.kind==='document'?`<pre>${esc(u.text)}</pre>`:`<img src="${u.url}" alt="${esc(u.label)}">`;$('#reference-preview').showModal()}});
-$('#preview-close').onclick=()=>$('#reference-preview').close();$('#continue').onclick=()=>{const j=state.project.jobs.at(-1);if(!j||active())return;$('#prompt').value=j.text;refs=new Set(j.selection||[]);saveDraft();render();$('#prompt').focus()};
+document.addEventListener('click',e=>{const ref=e.target.closest('[data-preview]');if(ref){const u=material(ref.dataset.preview);if(!u)return;$('#preview-title').textContent=u.label;$('#preview-content').innerHTML=u.kind==='document'?`<pre>${esc(u.text)}</pre>`:`<img src="${u.url}" alt="${esc(u.label)}">`;$('#reference-preview').showModal()}});
+$('#preview-close').onclick=()=>$('#reference-preview').close();$('#continue').onclick=()=>{const j=state.project.jobs.at(-1);if(!j||active())return;$('#prompt').value=j.text;refs=new Set(j.explicitSelection||j.selection||[]);saveDraft();render();$('#prompt').focus()};
 setView(['work','projects','materials'].includes(location.hash.slice(1))?location.hash.slice(1):'home');await refresh();if(state){loadDraft();render();if(view==='home')await freshHome();else if(view==='work')scrollMessagesToLatest()}setInterval(refresh,1500);setInterval(()=>{if(state)renderActivity()},1000);
 
-$('#uploads').addEventListener('change',async e=>{const id=e.target?.dataset?.role;if(id)await action('role',{id,role:e.target.value})});
 
 $('#plan').addEventListener('click',async e=>{const id=e.target?.dataset?.job;if(!id||active()||mutating)return;await action('continue-plan',{jobId:id,requestId:crypto.randomUUID()})});
