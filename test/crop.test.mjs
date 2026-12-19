@@ -11,7 +11,7 @@ import {cropGrid} from '../backend/crop.mjs';
 const base=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 for(const [rows,cols] of [[3,3],[2,4]])test(`本地裁切 ${rows}×${cols} 产生正确尺寸且覆盖完整原图`,async t=>{
- if(process.platform!=='darwin')return t.skip('此本地裁切实现依赖 macOS CoreGraphics');
+ if(!['darwin','linux'].includes(process.platform))return t.skip('此本地裁切实现依赖 macOS CoreGraphics');
  const dir=mkdtempSync(path.join(os.tmpdir(),'forma-crop-test-'));
  try{
   mkdirSync(path.join(dir,'media'));
@@ -21,6 +21,7 @@ for(const [rows,cols] of [[3,3],[2,4]])test(`本地裁切 ${rows}×${cols} 产�
   assert.equal(tiles.length,rows*cols);
   assert.equal(new Set(tiles.map(tile=>tile.url)).size,rows*cols);
   const dimensions=(file)=>{
+   if(process.platform==='linux')return execFileSync('python3',['-c','from PIL import Image; import sys; print(*Image.open(sys.argv[1]).size)',file],{encoding:'utf8'}).trim().split(' ').map(Number);
    const output=execFileSync('sips',['-g','pixelWidth','-g','pixelHeight',file],{encoding:'utf8'});
    return [Number(output.match(/pixelWidth:\s*(\d+)/)?.[1]),Number(output.match(/pixelHeight:\s*(\d+)/)?.[1])];
   };

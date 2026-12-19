@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
+import {squareFixture} from './image-fixture.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import {Budget} from '../backend/core.mjs';
@@ -27,7 +27,7 @@ test('新建方图：无字数组可省略，空参考图不自动补，比例�
   mkdirSync(path.join(dir,'media'));
   writeFileSync(path.join(dir,sourceUrl.slice(1)),source);
   const squarePath=path.join(dir,'square.png');
-  execFileSync('sips',['-s','format','png','-z','64','64',path.join(dir,sourceUrl.slice(1)),'--out',squarePath],{stdio:'ignore'});
+  squareFixture(path.join(dir,sourceUrl.slice(1)),squarePath);
   const square=readFileSync(squarePath);
   const project={uploads:[{id:uploadId,url:sourceUrl,label:'杯子图'}],assets:[],messages:[{role:'user',text:'做一张 1:1 杯子主图'}]};
   const job={id:'new-square',text:'做一张 1:1 杯子主图',selection:[uploadId],usage:[],routingDecision:{stage:'execute',operation:'generate',allowedEffects:['read','paid_image','asset_write']}};
@@ -75,7 +75,7 @@ test('ID 被误填为提示词时先纠正；正确指令用方图尺寸发送�
   mkdirSync(path.join(dir,'media'));
   writeFileSync(path.join(dir,sourceUrl.slice(1)),source);
   const squarePath=path.join(dir,'square.png');
-  execFileSync('sips',['-s','format','png','-z','64','64',path.join(dir,sourceUrl.slice(1)),'--out',squarePath],{stdio:'ignore'});
+  squareFixture(path.join(dir,sourceUrl.slice(1)),squarePath);
   const square=readFileSync(squarePath);
   const project={id:'project',brief:'',messages:[],uploads:[{id:uploadId,url:sourceUrl,label:'额外参考图'}],assets:[{id:assetId,title:'原图',versions:[{image:sourceUrl,layer:{text:''}}],source:{referenceIds:[]}}],jobs:[],creativeTasks:[]};
   const item={id:'item',order:1,purpose:'改为 1:1 方图',sellingPoint:'',visualDirection:'保留原图',referenceIds:[uploadId],targetAssetId:assetId,status:'pending',assetId:null,error:null};

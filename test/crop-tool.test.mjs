@@ -12,7 +12,7 @@ const base=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cropDecision={stage:'execute',operation:'crop_grid',allowedEffects:['read','local_image','save_draft']};
 
 for(const kind of ['upload','asset'])test(`裁切单张选中${kind==='upload'?'上传图':'画布作品'}：工具只允许真实 ID，空参数由后端绑定`,async t=>{
- if(process.platform!=='darwin')return t.skip('裁切依赖 macOS CoreGraphics');
+ if(!['darwin','linux'].includes(process.platform))return t.skip('裁切依赖 macOS CoreGraphics');
  const dir=mkdtempSync(path.join(os.tmpdir(),'forma-crop-tool-'));
  try{
   mkdirSync(path.join(dir,'media'));const filename=randomUUID()+'.png';copyFileSync(path.join(base,'dist/assets/a.png'),path.join(dir,'media',filename));

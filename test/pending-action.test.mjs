@@ -4,7 +4,7 @@ import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {execFileSync} from 'node:child_process';
+import {squareFixture} from './image-fixture.mjs';
 import {Budget,readJSON,writeJSON} from '../backend/core.mjs';
 import {runTask} from '../backend/task.mjs';
 import {buildContextSnapshot} from '../backend/context-snapshot.mjs';
@@ -41,7 +41,7 @@ test('无提议、多方向和目标被删均不能触发生图',()=>{
 test('接受提议后只重做一次，状态及原作品在磁盘上保留',async()=>{
  const {dir,project,task,revision,asset}=fixture();try{
  const action=createPendingAction(project,task,{id:'proposal-job'},revision,{action_type:'edit_image',target_asset_id:asset.id,direction_content:'浅色水磨石台面，柔和窗光，保持瓶身与标签，图一不动',aspect_ratio:'1:1'});
-  const squarePath=path.join(dir,'square.png');execFileSync('sips',['-s','format','png','-z','64','64',path.join(dir,asset.versions[0].image.slice(1)),'--out',squarePath],{stdio:'ignore'});const square=readFileSync(squarePath);
+  const squarePath=path.join(dir,'square.png');squareFixture(path.join(dir,asset.versions[0].image.slice(1)),squarePath);const square=readFileSync(squarePath);
   const job={id:'execute-job',requestId:'request-one',text:'ok',selection:[],explicitSelection:[],status:'running',usage:[],events:[]};project.jobs.push(job);project.messages.push({role:'user',text:'ok',jobId:job.id});
   const budget=new Budget(path.join(dir,'budget.json'),1000);let imageCalls=0;
   const fetcher=async(url,options)=>{

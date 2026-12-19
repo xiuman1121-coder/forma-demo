@@ -3,6 +3,8 @@ import {spawn} from 'node:child_process';
 // Node's fetch does not use the desktop proxy in this runtime. Keep the
 // Authorization header on a private pipe, never in process arguments.
 export function proxyFetch(url,options={}){
+ // Linux cannot reopen Node socket pairs via /dev/fd/3. The desktop proxy is macOS-only.
+ if(process.platform!=='darwin')return fetch(url,options);
  return new Promise((resolve,reject)=>{
   const child=spawn('curl',['--silent','--show-error','--max-time','95','--config','/dev/fd/3','--data-binary','@-','--write-out','\n__FORMA_HTTP_STATUS__:%{http_code}'],{stdio:['pipe','pipe','pipe','pipe']});
   let stdout='',stderr='',settled=false;
@@ -11,7 +13,7 @@ export function proxyFetch(url,options={}){
   if(options.signal){if(options.signal.aborted)stop();else options.signal.addEventListener('abort',stop,{once:true})}
   child.stdout.setEncoding('utf8');child.stdout.on('data',chunk=>stdout+=chunk);
   child.stderr.setEncoding('utf8');child.stderr.on('data',chunk=>stderr+=chunk);
-  child.on('error',fail);
+  child.on('error',fail);child.stdin.on('error',fail);child.stdio[3].on('error',fail);
   child.on('close',code=>{
    options.signal?.removeEventListener('abort',stop);
    if(settled)return;

@@ -12,10 +12,11 @@ const otherFixture=readFileSync(path.join(base,'dist/assets/b.png')).toString('b
 const reply=message=>({ok:true,json:async()=>({choices:[{message}],usage:{total_tokens:10}})});
 let nextPort=4400;
 
-async function scenario({dependencies,count,requestedCount=count,failAt,transportFailAt,continueRemaining=false,retryOrder,reserveFen,foreignRef=false,preSpendFen=0,imageDelays=[],text,deliverySpec=null,concurrency}){
+async function scenario({barrier=0,dependencies,count,requestedCount=count,failAt,transportFailAt,continueRemaining=false,retryOrder,reserveFen,foreignRef=false,preSpendFen=0,imageDelays=[],text,deliverySpec=null,concurrency}){
  const dir=mkdtempSync(path.join(os.tmpdir(),'forma-plan-'));
  if(preSpendFen)writeFileSync(path.join(dir,'budget.json'),JSON.stringify([{id:'old',jobId:'old',fen:preSpendFen,status:'estimated'}]));
  let imageCalls=0,imageInFlight=0,maxImageInFlight=0,foreignId=null;const requests=[];
+ let release;const started=new Promise(resolve=>{release=resolve});
  const fetcher=async(url,opt)=>{
   const body=JSON.parse(opt.body);requests.push({url,body});
   if(url.includes('bigmodel')){
@@ -26,6 +27,7 @@ async function scenario({dependencies,count,requestedCount=count,failAt,transpor
    return reply({tool_calls:[{id:'image',function:{name:'create_image',arguments:JSON.stringify({title:context.planItem.purpose,prompt:`设计 ${context.planItem.purpose}`,reference_ids:context.selection,text_mode:'none',text_content:[],...(deliverySpec?.aspectRatio?{aspect_ratio:deliverySpec.aspectRatio}:{})})}}]});
   }
   imageCalls++;const callNumber=imageCalls;imageInFlight++;maxImageInFlight=Math.max(maxImageInFlight,imageInFlight);
+  if(barrier){if(callNumber===barrier)release();await started}
   if(imageDelays[callNumber-1])await new Promise(resolve=>setTimeout(resolve,imageDelays[callNumber-1]));
   imageInFlight--;
   if(callNumber===transportFailAt)throw new TypeError('fetch failed',{cause:Object.assign(new Error('other side closed'),{code:'UND_ERR_SOCKET'})});
@@ -83,7 +85,7 @@ test('用户明确要求十张时必须规划十张，否则不发送付费请�
 });
 
 test('五张并发中一张失败后保留在途作品，不启动后续两张或自动重试',async()=>{
- const {state,imageCalls,maxImageInFlight}=await scenario({count:7,failAt:2,imageDelays:[30,5,40,40,40]});const job=state.project.jobs.at(-1);
+ const {state,imageCalls,maxImageInFlight}=await scenario({count:7,barrier:5,failAt:2,imageDelays:[30,5,40,40,40]});const job=state.project.jobs.at(-1);
  assert.equal(job.status,'partial');assert.deepEqual(job.plan.items.map(i=>i.status),['completed','failed','completed','completed','completed','pending','pending']);
  assert.equal(job.delivery.delivered,4);assert.equal(state.project.assets.length,4);assert.equal(imageCalls,5);assert.equal(maxImageInFlight,5);
  assert.match(job.plan.items[1].error,/HTTP 500/);

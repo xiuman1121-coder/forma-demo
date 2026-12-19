@@ -436,6 +436,7 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
    const validSaved=!!saved&&imageExists(dataDir,saved.versions.at(-1)?.image);
    if(validSaved){trace('file_check',{planItemId:item.id,assetId:saved.id,image:saved.versions.at(-1)?.image,result:'file_present_after_later_error',error:error.message});item.assetId=saved.id;item.status='completed';item.technicalCheck='file_present';item.quality='not_evaluated';item.warning=trim(error.message,300);emit('plan_item',`图片已保存，后续步骤中断：${item.purpose}`,{itemId:item.id,status:'completed',assetId:saved.id,warning:item.warning})}
    else{trace('file_check',{planItemId:item.id,assetId:saved?.id||null,image:saved?.versions.at(-1)?.image||null,result:'failed',error:error.message});if(saved&&!imageExists(dataDir,saved.versions.at(-1)?.image))project.assets.splice(project.assets.indexOf(saved),1);item.status='failed';item.error=trim(error.message,300);audit('plan_item_failed',{planItemId:item.id,error:item.error});emit('plan_item',`未完成：${item.purpose}`,{itemId:item.id,status:'failed',reason:item.error})}
+   stopped=true;
    persist();return {failed:true,note:`第 ${item.order} 张${validSaved?'已保存但后续步骤中断':'未完成'}：${trim(error.message,300)}`};
   }
   job.delivery=deliveryStatus(job);persist();return {failed:false};
@@ -453,7 +454,7 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
    if(ready<0){if(!active.size)note='请先完成所依赖的图片。';break}
    [pending[next],pending[ready]]=[pending[ready],pending[next]];
    const item=pending[next++];attempts++;
-   const running=runItem(item).then(result=>({running,item,result}),error=>({running,item,error}));running.itemId=item.id;
+   const running=runItem(item).then(result=>({running,item,result}),error=>{stopped=true;return {running,item,error}});running.itemId=item.id;
    active.add(running);
   }
   if(!active.size)break;
