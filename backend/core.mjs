@@ -12,3 +12,14 @@ export class Budget {
 }
 export function validateLayer(input){const l={...input};if(typeof l.text!=='string'||l.text.length>300)throw Error('文字长度需在 300 字以内');for(const [k,lo,hi] of [['x',0,90],['y',0,95],['size',12,160]]){if(!Number.isFinite(l[k])||l[k]<lo||l[k]>hi)throw Error('文字位置或字号超出范围')}if(!/^#[0-9a-f]{6}$/i.test(l.color))throw Error('颜色格式无效');return {text:l.text,x:l.x,y:l.y,size:l.size,color:l.color}}
 export function versionAsset(asset,changes){asset.versions.push(structuredClone({...asset.versions.at(-1),...changes,at:new Date().toISOString()}));if(asset.versions.length>100)asset.versions.shift()}
+
+// Reserve space for removed works too, so restoring them cannot cover newer images.
+export function nextCanvasSlot(project){
+ let next=0;
+ for(const asset of [...project.assets,...(project.removedAssets||[]).map(entry=>entry.asset)]){
+  const row=Math.max(0,Math.round(((asset.y||100)-100)/650));
+  const col=Math.max(0,Math.min(3,Math.round(((asset.x||80)-80)/430)));
+  next=Math.max(next,row*4+col+1);
+ }
+ return next;
+}

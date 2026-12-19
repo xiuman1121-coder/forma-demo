@@ -1,7 +1,7 @@
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {validateLayer,versionAsset} from './core.mjs';
+import {validateLayer,versionAsset,nextCanvasSlot} from './core.mjs';
 import {IMAGE_MODEL,imageReserveFen} from './pricing.mjs';
 import {buildImagePrompt} from './prompt.mjs';
 import {requestedImageSize,imageSizeForRatio,matchesRequestedRatio} from './image-size.mjs';
@@ -176,7 +176,8 @@ export async function runAgent({project,job,contextSnapshot=null,env,budget,data
      const tiles=await cropGrid({dataDir,url,rows:args.rows,cols:args.cols,signal});check();
      job.plan.items=tiles.map((tile,index)=>{
       const item={id:randomUUID(),order:index+1,purpose:`第 ${tile.row} 行第 ${tile.col} 列`,sellingPoint:'',visualDirection:'原图等分裁切，不重新生成',referenceIds:[source.id],targetAssetId:null,status:'completed',assetId:null,error:null,completedAt:new Date().toISOString(),technicalCheck:'file_present',quality:'not_evaluated'};
-      const asset={id:randomUUID(),title:`${source.label||source.title||'图片'} · ${item.purpose}`,x:80+(project.assets.length%4)*430,y:100+Math.floor(project.assets.length/4)*650,source:{jobId:job.id,planItemId:item.id,referenceIds:[source.id],operation:'crop_grid',row:tile.row,col:tile.col},versions:[{image:tile.url,layer:{text:'',x:8,y:12,size:56,color:'#ffffff'},at:new Date().toISOString()}]};
+      const slot=nextCanvasSlot(project);
+      const asset={id:randomUUID(),title:`${source.label||source.title||'图片'} · ${item.purpose}`,x:80+(slot%4)*430,y:100+Math.floor(slot/4)*650,source:{jobId:job.id,planItemId:item.id,referenceIds:[source.id],operation:'crop_grid',row:tile.row,col:tile.col},versions:[{image:tile.url,layer:{text:'',x:8,y:12,size:56,color:'#ffffff'},at:new Date().toISOString()}]};
       project.assets.push(asset);item.assetId=asset.id;audit('plan_item_completed',{planItemId:item.id,assetId:asset.id,tool:'crop_image',image:tile.url});return item;
      });
      job.technicalStatus='completed';persist();output={asset_ids:job.plan.items.map(item=>item.assetId),count:job.plan.items.length,rows:args.rows,cols:args.cols};
@@ -226,7 +227,7 @@ export async function runAgent({project,job,contextSnapshot=null,env,budget,data
       const ext=bytes[0]===0x89?'png':'jpg',filename=randomUUID()+'.'+ext;mkdirSync(path.join(dataDir,'media'),{recursive:true});writeFileSync(path.join(dataDir,'media',filename),bytes);
       const image='/media/'+filename;
       trace('seedream_result',{planItemId:job.planItem?.id||null,status:resp.status||200,ok:true,imageBytes:bytes.length,image,outputCount:data.data?.length||0});
-      const canvasSlot=Number.isInteger(job.canvasSlot)?job.canvasSlot:project.assets.length;
+      const canvasSlot=Number.isInteger(job.canvasSlot)?job.canvasSlot:nextCanvasSlot(project);
       const asset={id:randomUUID(),title:target?(job.planItem?.purpose||`${target.title} · 修改图`):(args.title||'新作品'),x:80+(canvasSlot%4)*430,y:100+Math.floor(canvasSlot/4)*650,source:{jobId:job.id,planItemId:job.planItem?.id||null,batchId:job.batchId||null,planOrder:job.planItem?.order||null,operation:name,textIntent,referenceIds:(target?validReferenceIds:referenceIds).filter(id=>project.uploads.some(u=>u.id===id)),assetIds:target?[target.id]:referenceIds.filter(id=>project.assets.some(a=>a.id===id)),...(target?{parentAssetId:target.id,parentVersionIndex:target.versions.length-1}:{})},versions:[{image,layer:{text:'',x:8,y:12,size:56,color:'#ffffff'},at:new Date().toISOString()}]};
       const later=job.batchId?project.assets.findIndex(other=>other.source?.batchId===job.batchId&&other.source?.planOrder>job.planItem?.order):-1;
       if(later<0)project.assets.push(asset);else project.assets.splice(later,0,asset);

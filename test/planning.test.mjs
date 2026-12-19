@@ -12,7 +12,7 @@ const otherFixture=readFileSync(path.join(base,'dist/assets/b.png')).toString('b
 const reply=message=>({ok:true,json:async()=>({choices:[{message}],usage:{total_tokens:10}})});
 let nextPort=4400;
 
-async function scenario({count,requestedCount=count,failAt,transportFailAt,continueRemaining=false,reserveFen,foreignRef=false,preSpendFen=0,imageDelays=[],text,deliverySpec=null,concurrency}){
+async function scenario({count,requestedCount=count,failAt,transportFailAt,continueRemaining=false,retryOrder,reserveFen,foreignRef=false,preSpendFen=0,imageDelays=[],text,deliverySpec=null,concurrency}){
  const dir=mkdtempSync(path.join(os.tmpdir(),'forma-plan-'));
  if(preSpendFen)writeFileSync(path.join(dir,'budget.json'),JSON.stringify([{id:'old',jobId:'old',fen:preSpendFen,status:'estimated'}]));
  let imageCalls=0,imageInFlight=0,maxImageInFlight=0,foreignId=null;const requests=[];
@@ -46,7 +46,7 @@ async function scenario({count,requestedCount=count,failAt,transportFailAt,conti
   await api('run',{text:text||`请制作 ${requestedCount} 张电商图片`,selection:[id],requestId:'suite'});
   let state;
   for(let i=0;i<100;i++){state=(await api('state')).data;if(state.project.jobs.at(-1)?.status!=='running')break;await new Promise(resolve=>setTimeout(resolve,10))}
-  if(continueRemaining){const firstJob=state.project.jobs.at(-1);await api('continue-plan',{jobId:firstJob.id,requestId:'resume'});for(let i=0;i<100;i++){state=(await api('state')).data;if(state.project.jobs.at(-1)?.status!=='running')break;await new Promise(resolve=>setTimeout(resolve,10))}}
+  if(continueRemaining||retryOrder){const firstJob=state.project.jobs.at(-1);await api('continue-plan',{jobId:firstJob.id,itemId:retryOrder?firstJob.plan.items[retryOrder-1].id:undefined,requestId:'resume'});for(let i=0;i<100;i++){state=(await api('state')).data;if(state.project.jobs.at(-1)?.status!=='running')break;await new Promise(resolve=>setTimeout(resolve,10))}}
   const trace=transportFailAt?JSON.parse(readFileSync(path.join(dir,'debug-traces',state.project.jobs.at(-1).id+'.json'))):null;
   return {state,imageCalls,maxImageInFlight,requests,id,trace,elapsedMs:Date.now()-startedAt};
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));rmSync(dir,{recursive:true,force:true})}
@@ -178,4 +178,13 @@ test('服务重启后保留已结束的待执行计划，并将中断中的计�
  const server=createApp({base,dataDir:dir,port:4197,env:{}});await new Promise(resolve=>server.listen(4197,'127.0.0.1',resolve));
  try{const state=await (await fetch('http://127.0.0.1:4197/api/state')).json();assert.equal(state.project.jobs[0].status,'pending');assert.equal(state.project.jobs[1].status,'failed');assert.equal(state.project.jobs[1].plan.items[0].status,'pending')}
  finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));rmSync(dir,{recursive:true,force:true})}
+});
+
+test('只重试指定的失败卡片，同一计划的其余未制作图片不自动扣费',async()=>{
+ const {state,imageCalls}=await scenario({count:3,concurrency:1,failAt:2,retryOrder:2});
+ const [first,retry]=state.project.jobs;
+ assert.equal(imageCalls,3);
+ assert.deepEqual(retry.plan.items.map(i=>i.status),['completed','completed','pending']);
+ assert.equal(retry.plan.items[0].assetId,first.plan.items[0].assetId);
+ assert.equal(state.project.assets[1].x,510);
 });

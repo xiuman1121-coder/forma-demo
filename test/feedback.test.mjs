@@ -59,6 +59,20 @@ test('完整反馈回合：上传参考图、生成、改图另存作品并导�
   assert.deepEqual(state.project.messages.at(-2).attachments,[]);
   const exported=await api('export',{projectId:state.project.id,id:asset.id,data:'data:image/png;base64,'+second});assert.equal(exported.status,200);
   const downloaded=await fetch('http://127.0.0.1:4189'+exported.data.url);assert.equal(downloaded.status,200);assert.match(downloaded.headers.get('content-disposition'),/attachment/);
+  const projectId=state.project.id,edited=state.project.assets[1];
+  const canvas=async(route,params={})=>{
+   const response=await api(route,{projectId,...params});
+   assert.equal(response.status,200);return response.data.project.assets.map(a=>a.id);
+  };
+  assert.deepEqual(await canvas('remove-assets',{ids:[asset.id]}),[edited.id]);
+  assert.deepEqual(await canvas('undo-canvas'),[asset.id,edited.id]);
+  assert.deepEqual(await canvas('undo-canvas'),[asset.id]);
+  assert.deepEqual(await canvas('undo-canvas'),[]);
+  assert.deepEqual(await canvas('redo-canvas'),[asset.id]);
+  assert.deepEqual(await canvas('redo-canvas'),[asset.id,edited.id]);
+  assert.deepEqual(await canvas('redo-canvas'),[edited.id]);
+  assert.deepEqual(await canvas('undo-canvas'),[asset.id,edited.id]);
+  assert.equal(imageCalls,2);
   const firstProjectId=state.project.id;
   state=(await api('new',{projectId:firstProjectId})).data;secondProjectId=state.project.id;
   assert.notEqual(secondProjectId,firstProjectId);assert.equal(state.project.messages.length,0);assert.equal(state.project.assets.length,0);assert.equal(state.project.uploads.length,0);

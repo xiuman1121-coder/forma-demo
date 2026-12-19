@@ -21,11 +21,43 @@ const loginAttempts=new Map();
 const state=readJSON(path.join(dataDir,'project.json'),{brief:'',messages:[],uploads:[],assets:[],jobs:[]});
 ensureCreativeTasks(state);
 for(const job of state.jobs)if(job.status==='running'||job.status==='pending'&&!job.finishedAt){for(const item of job.plan?.items||[])if(item.status==='running')item.status='pending';job.delivery=deliveryStatus(job);job.status=job.delivery.delivered?'partial':'failed';job.error='服务重启，任务已停止。不会自动重试。';const task=state.creativeTasks.find(item=>item.id===job.creativeTaskId);if(task)task.status=job.status;if(job.pendingActionId){const {action}=resolvePendingAction(state,job.pendingActionId);if(action)transitionPendingAction(action,'failed',job.id,{reason:'server_restarted'})}}
-state.id ||= randomUUID();state.archived ||= [];state.trash ||= [];state.removedAssets ||= [];
+state.id ||= randomUUID();state.archived ||= [];state.trash ||= [];
+function initCanvas(){
+ state.removedAssets ||= [];
+ // Migrate deletes saved before generation undo was added.
+ state.canvasUndo ??= [...new Set(state.removedAssets.map(entry=>entry.group))].map(group=>({group}));
+ state.canvasRedo ||= [];
+}
+initCanvas();
 const persist=()=>writeJSON(path.join(dataDir,'project.json'),state);persist();
+function rememberCanvas(entry){
+ state.canvasUndo.push(entry);
+ state.canvasRedo=[];
+}
+function recordGeneration(job){
+ const ids=state.assets.filter(asset=>asset.source?.jobId===job.id).map(asset=>asset.id);
+ if(ids.length)rememberCanvas({ids});
+}
+// A history entry describes the next action. Its inverse goes on the opposite stack.
+function applyCanvas({ids,group}){
+ if(ids){
+  const chosen=new Set(ids);
+  if(!Array.isArray(ids)||!ids.length||chosen.size!==ids.length||ids.some(id=>typeof id!=='string'||!state.assets.some(asset=>asset.id===id)))throw Error('所选作品无效');
+  const removedGroup=randomUUID();
+  for(const [index,asset] of state.assets.entries())if(chosen.has(asset.id))state.removedAssets.push({group:removedGroup,index,asset});
+  state.assets=state.assets.filter(asset=>!chosen.has(asset.id));
+  return {group:removedGroup};
+ }
+ const restored=state.removedAssets.filter(entry=>entry.group===group).sort((a,b)=>a.index-b.index);
+ if(!restored.length)throw Error('找不到要恢复的作品');
+ for(const entry of restored)state.assets.splice(entry.index,0,entry.asset);
+ state.removedAssets=state.removedAssets.filter(entry=>entry.group!==group);
+ return {ids:restored.map(entry=>entry.asset.id)};
+}
+persist();
 const timestamp=value=>{const parsed=Date.parse(value||'');return Number.isFinite(parsed)?parsed:0};
 const lastConversationAt=project=>(project.jobs||[]).reduce((latest,job)=>Math.max(latest,timestamp(job.startedAt)),timestamp(project.createdAt));
-const snapshot=()=>({project:Object.fromEntries(Object.entries(state).filter(([k])=>!['archived','trash','removedAssets'].includes(k))),projects:[state,...state.archived].filter(p=>p.messages?.length||p.uploads?.length||p.assets?.length).sort((a,b)=>lastConversationAt(b)-lastConversationAt(a)||a.id.localeCompare(b.id)).map(p=>({id:p.id,title:p.title||'未命名项目',cover:p.assets?.at(-1)?.versions.at(-1)?.image||p.uploads?.[0]?.url,createdAt:p.createdAt||p.jobs?.[0]?.startedAt||p.assets?.[0]?.versions?.[0]?.at||null})),undoAssetsAvailable:!!state.removedAssets?.length,budget:budget.snapshot(),configured:{brain:!!env.ZHIPU_API_KEY,image:!!env.ARK_API_KEY}});
+const snapshot=()=>({project:Object.fromEntries(Object.entries(state).filter(([k])=>!['archived','trash','removedAssets','canvasUndo','canvasRedo'].includes(k))),projects:[state,...state.archived].filter(p=>p.messages?.length||p.uploads?.length||p.assets?.length).sort((a,b)=>lastConversationAt(b)-lastConversationAt(a)||a.id.localeCompare(b.id)).map(p=>({id:p.id,title:p.title||'未命名项目',cover:p.assets?.at(-1)?.versions.at(-1)?.image||p.uploads?.[0]?.url,createdAt:p.createdAt||p.jobs?.[0]?.startedAt||p.assets?.[0]?.versions?.[0]?.at||null})),undoAssetsAvailable:!!state.canvasUndo.at(-1)?.group,canUndoCanvas:!!state.canvasUndo.length,canRedoCanvas:!!state.canvasRedo.length,budget:budget.snapshot(),configured:{brain:!!env.ZHIPU_API_KEY,image:!!env.ARK_API_KEY}});
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.zip':'application/zip'};
 async function body(req){let data='';for await(const chunk of req){data+=chunk;if(data.length>32*1024*1024)throw Error('文件过大，图片请小于 8 MB')}let parsed;try{parsed=JSON.parse(data||'{}')}catch{throw Error('请求 JSON 格式无效')}if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error('请求 JSON 必须是对象');return parsed}
 async function rawBody(req,limit){const chunks=[];let length=0;for await(const chunk of req){length+=chunk.length;if(length>limit)throw Error('图片请小于 8 MB');chunks.push(chunk)}return Buffer.concat(chunks,length)}
@@ -82,17 +114,17 @@ return http.createServer(async(req,res)=>{
    if(!req.headers['content-type']?.startsWith('application/json'))return json(415,{error:'需要 JSON'});
    const b=await body(req);if(b.projectId&&b.projectId!==state.id&&p!=='/api/open')return json(409,{error:'项目已切换，请刷新后重试'});const active=state.jobs.find(j=>j.status==='running');
    if(p==='/api/cancel'){
-    if(active&&(!b.jobId||b.jobId===active.id)){active.cancelled=true;for(const item of active.plan?.items||[])if(item.status==='running')item.status='pending';active.delivery=deliveryStatus(active);active.status=active.delivery.delivered?'partial':'cancelled';active.finishedAt=new Date().toISOString();const task=state.creativeTasks.find(item=>item.id===active.creativeTaskId);if(task)task.status=active.status;controllers.get(active.id)?.abort();if(active.pendingActionId){const {action}=resolvePendingAction(state,active.pendingActionId);if(action)transitionPendingAction(action,'failed',active.id,{reason:'cancelled'})}state.messages.push({role:'assistant',text:active.delivery.delivered?`已停止，已保存 ${active.delivery.delivered}/${active.delivery.planned} 张作品。`:'已停止。你可以修改需求后继续。',jobId:active.id});persist()}
+    if(active&&(!b.jobId||b.jobId===active.id)){active.cancelled=true;recordGeneration(active);for(const item of active.plan?.items||[])if(item.status==='running')item.status='pending';active.delivery=deliveryStatus(active);active.status=active.delivery.delivered?'partial':'cancelled';active.finishedAt=new Date().toISOString();const task=state.creativeTasks.find(item=>item.id===active.creativeTaskId);if(task)task.status=active.status;controllers.get(active.id)?.abort();if(active.pendingActionId){const {action}=resolvePendingAction(state,active.pendingActionId);if(action)transitionPendingAction(action,'failed',active.id,{reason:'cancelled'})}state.messages.push({role:'assistant',text:active.delivery.delivered?`已停止，已保存 ${active.delivery.delivered}/${active.delivery.planned} 张作品。`:'已停止。你可以修改需求后继续。',jobId:active.id});persist()}
     return json(200,snapshot());
    }
    if(p==='/api/new'||p==='/api/open'){
     if(p==='/api/open'&&b.id===state.id)return json(200,snapshot());
     if(active)return json(409,{error:'请先等待当前创作完成'});
     const {archived,trash,...current}=state;
-    const target=p==='/api/new'?{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[]}:archived.find(a=>a.id===b.id);
+    const target=p==='/api/new'?{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:[]}:archived.find(a=>a.id===b.id);
     if(!target)throw Error('项目不存在');
     const rest=archived.filter(a=>a.id!==target.id);if(current.messages.length||current.uploads.length||current.assets.length)rest.unshift(current);
-    Object.assign(state,{creativeTasks:[],activeCreativeTaskId:null,removedAssets:[]},target,{archived:rest,trash});ensureCreativeTasks(state);persist();return json(200,snapshot());
+    Object.assign(state,{creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:null,canvasRedo:[]},target,{archived:rest,trash});initCanvas();ensureCreativeTasks(state);persist();return json(200,snapshot());
    }
    if(p==='/api/delete'){
     if(active)return json(409,{error:'请先等待当前创作完成'});
@@ -100,34 +132,35 @@ return http.createServer(async(req,res)=>{
     const {archived:discardArchived,trash:discardTrash,...current}=state;
     const target=b.id===state.id?current:state.archived.find(a=>a.id===b.id);
     if(!target)return json(404,{error:'项目不存在'});
-    const next=b.id===state.id?(archived.shift()||{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[]}):current;
+    const next=b.id===state.id?(archived.shift()||{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:[]}):current;
     state.trash.unshift({...structuredClone(target),deletedAt:new Date().toISOString()});
-    Object.assign(state,{creativeTasks:[],activeCreativeTaskId:null,removedAssets:[]},next,{archived,trash:state.trash});ensureCreativeTasks(state);persist();return json(200,{...snapshot(),deletedProjectId:b.id});
+    Object.assign(state,{creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:null,canvasRedo:[]},next,{archived,trash:state.trash});initCanvas();ensureCreativeTasks(state);persist();return json(200,{...snapshot(),deletedProjectId:b.id});
    }
    if(p==='/api/restore'){
     const target=state.trash.find(a=>a.id===b.id);if(!target)return json(404,{error:'待恢复项目不存在'});
     state.trash=state.trash.filter(a=>a.id!==b.id);const {deletedAt,...restored}=target;state.archived.unshift(restored);persist();return json(200,snapshot());
    }
-   if(p==='/api/remove-assets'){
-    if(active)return json(409,{error:'请等待当前创作完成后再删除作品'});
-    if(!Array.isArray(b.ids)||!b.ids.length||b.ids.length>100||new Set(b.ids).size!==b.ids.length||b.ids.some(id=>typeof id!=='string'||!state.assets.some(asset=>asset.id===id)))throw Error('所选作品无效');
-    const group=randomUUID(),chosen=new Set(b.ids);
-    state.removedAssets ||= [];
-    for(const [index,asset] of state.assets.entries())if(chosen.has(asset.id))state.removedAssets.push({group,index,asset,at:new Date().toISOString()});
-    state.assets=state.assets.filter(asset=>!chosen.has(asset.id));
-    persist();return json(200,{...snapshot(),removedGroup:group});
-   }
-   if(p==='/api/undo-assets'){
-    if(active)return json(409,{error:'请等待当前创作完成后再撤销删除'});
-    const group=state.removedAssets?.at(-1)?.group;if(!group)return json(404,{error:'没有可撤销的作品删除'});
-    const restored=state.removedAssets.filter(entry=>entry.group===group).sort((a,b)=>a.index-b.index);
-    for(const entry of restored)if(!state.assets.some(asset=>asset.id===entry.asset.id))state.assets.splice(Math.min(entry.index,state.assets.length),0,entry.asset);
-    state.removedAssets=state.removedAssets.filter(entry=>entry.group!==group);
-    persist();return json(200,{...snapshot(),restoredIds:restored.map(entry=>entry.asset.id)});
+   if(['/api/remove-assets','/api/undo-assets','/api/undo-canvas','/api/redo-canvas'].includes(p)){
+    if(active)return json(409,{error:'请等待当前创作完成后再操作画布'});
+    if(b.projectId!==state.id)return json(409,{error:'请刷新当前项目后再操作'});
+    if(p==='/api/remove-assets'){
+     if(!Array.isArray(b.ids))throw Error('所选作品无效');
+     rememberCanvas(applyCanvas({ids:b.ids}));
+    }else{
+     const redo=p==='/api/redo-canvas';
+     const from=redo?state.canvasRedo:state.canvasUndo,to=redo?state.canvasUndo:state.canvasRedo;
+     const entry=from.at(-1);
+     if(!entry||p==='/api/undo-assets'&&!entry.group)return json(409,{error:'没有可恢复的操作'});
+     to.push(applyCanvas(entry));from.pop();
+    }
+    persist();return json(200,snapshot());
    }
    if(p==='/api/run'||p==='/api/continue-plan'){
     const previousPlan=p==='/api/continue-plan'?state.jobs.find(j=>j.id===b.jobId&&j.plan?.items?.some(i=>i.status!=='completed')):null;
     if(p==='/api/continue-plan'&&!previousPlan)throw Error('没有待继续的交付计划');
+    if(previousPlan&&b.requestId&&state.jobs.some(job=>job.requestId===b.requestId))return json(200,snapshot());
+    if(previousPlan&&state.jobs.some(j=>j.plan?.revisionOf===previousPlan.id))return json(409,{error:'该计划已继续，请刷新后查看最新进度'});
+    if(previousPlan&&b.itemId!==undefined&&(!b.itemId||!previousPlan.plan.items.some(item=>item.id===b.itemId&&item.status!=='completed')))throw Error('这张图无需重试');
     if(previousPlan){b.text=previousPlan.text;b.selection=previousPlan.selection;b.requestId=b.requestId||randomUUID()}
     const previous=state.jobs.find(j=>j.requestId===b.requestId);if(previous)return json(200,snapshot());
     if(active)return json(409,{error:'请等待当前任务结束'});
@@ -137,8 +170,13 @@ return http.createServer(async(req,res)=>{
     if(supplied.some(id=>!state.uploads.some(u=>u.id===id)&&!state.assets.some(a=>a.id===id)))throw Error('参考素材不存在，请重新添加');
     const selection=supplied;
     const job={startedAt:new Date().toISOString(),id:randomUUID(),requestId:b.requestId,text:b.text,explicitSelection:[...selection],selection,status:'pending',events:[],usage:[],technicalStatus:'pending',qualityStatus:'not_evaluated'};
-    if(previousPlan){job.plan=revisePlan(previousPlan.plan,[],previousPlan.id);job.creativeTaskId=previousPlan.creativeTaskId||null;}
-    state.title ||= b.text.slice(0,24);state.messages.push({role:'user',text:previousPlan?'继续完成交付计划':b.text,jobId:job.id,attachments:previousPlan?[]:supplied.map(id=>state.uploads.find(u=>u.id===id)||{id,url:state.assets.find(a=>a.id===id).versions.at(-1).image,label:state.assets.find(a=>a.id===id).title})});state.jobs.push(job);persist();
+    if(previousPlan){job.plan=revisePlan(previousPlan.plan,[],previousPlan.id);
+     if(b.itemId){
+      job.retryItemId=b.itemId;
+      job.plan.items=job.plan.items.map((item,i)=>item.id===b.itemId?item:structuredClone(previousPlan.plan.items[i]));
+     }
+     job.creativeTaskId=previousPlan.creativeTaskId||null;}
+    state.title ||= b.text.slice(0,24);state.messages.push({role:'user',text:previousPlan?(job.retryItemId?'重试第 '+job.plan.items.find(i=>i.id===job.retryItemId).order+' 张':'继续完成交付计划'):b.text,jobId:job.id,attachments:previousPlan?[]:supplied.map(id=>state.uploads.find(u=>u.id===id)||{id,url:state.assets.find(a=>a.id===id).versions.at(-1).image,label:state.assets.find(a=>a.id===id).title})});state.jobs.push(job);persist();
     const auditFile=path.join(dataDir,'audit',`${job.id}.json`);
     mkdirSync(path.dirname(auditFile),{recursive:true,mode:0o700});
     const auditRecord={jobId:job.id,projectId:state.id,taskType:null,selectedIds:selection,startedAt:job.startedAt,entries:[]};
@@ -150,7 +188,7 @@ return http.createServer(async(req,res)=>{
     const emit=(type,text,detail={})=>{job.events.push({type,text,...detail,at:new Date().toISOString()});persist()};
     const controller=new AbortController();controllers.set(job.id,controller);
     job.status='running';persist();
-    runTask({project:state,job,env,budget,dataDir,emit,persist,fetcher,signal:controller.signal,audit,trace}).then(text=>{if(job.cancelled)return;job.delivery=deliveryStatus(job);state.messages.push({role:'assistant',text,jobId:job.id});job.status=job.needsInput?'pending':job.plan?.items.length?job.technicalStatus:'completed'}).catch(e=>{if(job.cancelled)return;job.delivery=deliveryStatus(job);const imageSaved=job.delivery.delivered||state.assets.some(asset=>asset.source?.jobId===job.id&&asset.versions.some(version=>typeof version.image==='string'&&version.image.startsWith('/media/')));job.status=imageSaved?'partial':'failed';job.technicalStatus=job.status;job.error=e.message;const task=state.creativeTasks.find(item=>item.id===job.creativeTaskId);if(task)task.status=job.status;if(job.pendingActionId){const {action}=resolvePendingAction(state,job.pendingActionId);if(action)transitionPendingAction(action,imageSaved?'completed':'failed',job.id,{resultAssetId:state.assets.find(asset=>asset.source?.jobId===job.id)?.id||null,reason:imageSaved?null:e.message})}state.messages.push({role:'assistant',text:imageSaved?job.delivery.planned?`部分作品已保存到画布，后续处理暂时中断。${job.delivery.delivered}/${job.delivery.planned} 张已交付。`:'图片已生成并保存，后续处理暂时中断。你可以在画布上查看或导出作品。':e.name==='TimeoutError'?'处理时间较长，本次已暂停。你可以稍后继续。':e.message,jobId:job.id})}).finally(()=>{job.finishedAt=new Date().toISOString();controllers.delete(job.id);audit('task_finished',{taskType:job.taskType||null,status:job.status,technicalStatus:job.technicalStatus,delivery:job.delivery,error:job.error||null});trace('task_finished',{status:job.status,technicalStatus:job.technicalStatus,creativeTaskId:job.creativeTaskId||null,delivery:job.delivery,error:job.error||null,usage:job.usage});persist()});
+    runTask({project:state,job,env,budget,dataDir,emit,persist,fetcher,signal:controller.signal,audit,trace}).then(text=>{if(job.cancelled)return;job.delivery=deliveryStatus(job);state.messages.push({role:'assistant',text,jobId:job.id});job.status=job.needsInput?'pending':job.plan?.items.length?job.technicalStatus:'completed'}).catch(e=>{if(job.cancelled)return;job.delivery=deliveryStatus(job);const imageSaved=job.delivery.delivered||state.assets.some(asset=>asset.source?.jobId===job.id&&asset.versions.some(version=>typeof version.image==='string'&&version.image.startsWith('/media/')));job.status=imageSaved?'partial':'failed';job.technicalStatus=job.status;job.error=e.message;const task=state.creativeTasks.find(item=>item.id===job.creativeTaskId);if(task)task.status=job.status;if(job.pendingActionId){const {action}=resolvePendingAction(state,job.pendingActionId);if(action)transitionPendingAction(action,imageSaved?'completed':'failed',job.id,{resultAssetId:state.assets.find(asset=>asset.source?.jobId===job.id)?.id||null,reason:imageSaved?null:e.message})}state.messages.push({role:'assistant',text:imageSaved?job.delivery.planned?`部分作品已保存到画布，后续处理暂时中断。${job.delivery.delivered}/${job.delivery.planned} 张已交付。`:'图片已生成并保存，后续处理暂时中断。你可以在画布上查看或导出作品。':e.name==='TimeoutError'?'处理时间较长，本次已暂停。你可以稍后继续。':e.message,jobId:job.id})}).finally(()=>{if(!job.cancelled)recordGeneration(job);job.finishedAt=new Date().toISOString();controllers.delete(job.id);audit('task_finished',{taskType:job.taskType||null,status:job.status,technicalStatus:job.technicalStatus,delivery:job.delivery,error:job.error||null});trace('task_finished',{status:job.status,technicalStatus:job.technicalStatus,creativeTaskId:job.creativeTaskId||null,delivery:job.delivery,error:job.error||null,usage:job.usage});persist()});
     return json(202,snapshot());
    }
    if(p==='/api/export'){

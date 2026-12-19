@@ -1,6 +1,7 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {existsSync,statSync,readFileSync} from 'node:fs';
 import path from 'node:path';
+import {nextCanvasSlot} from './core.mjs';
 import {runAgent} from './agent.mjs';
 import {requestedImageSize,imageSizeForRatio} from './image-size.mjs';
 import {imageReserveFen} from './pricing.mjs';
@@ -129,7 +130,7 @@ export function validateImageExecutionContext(project,child,item,dataDir){
 export function revisePlan(previous,changes=[],revisionOf=null){
  if(!previous||!Array.isArray(previous.items))throw Error('没有可修订的计划');
  const updates=new Map(changes.map(change=>[change.id,change]));
- return {version:(previous.version||1)+1,revisionOf,batchId:previous.batchId||revisionOf,createdAt:new Date().toISOString(),mode:previous.mode,sourceId:previous.sourceId,styleAnalysis:previous.styleAnalysis||null,items:previous.items.map(item=>{
+ return {version:(previous.version||1)+1,revisionOf,batchId:previous.batchId||revisionOf,createdAt:new Date().toISOString(),mode:previous.mode,deliverySpec:previous.deliverySpec,sourceRevisionId:previous.sourceRevisionId,sourceId:previous.sourceId,styleAnalysis:previous.styleAnalysis||null,items:previous.items.map(item=>{
   if(item.status==='completed')return structuredClone(item);
   const change=updates.get(item.id)||{};
   return {...item,purpose:trim(change.purpose??item.purpose,100),sellingPoint:trim(change.sellingPoint??item.sellingPoint,200),visualDirection:trim(change.visualDirection??item.visualDirection,300),referenceIds:Array.isArray(change.referenceIds)?change.referenceIds.slice(0,3):item.referenceIds,status:'pending',error:null,startedAt:null};
@@ -300,13 +301,14 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
  if(!plan.items.length){job.textDeliverable=decision.stage!=='clarify'&&decision.stage==='plan';job.clarificationQuestion=decision.stage==='clarify'?decision.blockingQuestion:null;trace('text_delivery_contract',{stage:decision.stage,required:job.textDeliverable,clarificationQuestion:job.clarificationQuestion});const answer=await runAgent({project,job,contextSnapshot,env,budget,dataDir,emit,persist,fetcher,signal,audit,trace});if(plan.mode==='crop_grid'){job.delivery=deliveryStatus(job);if(!job.delivery.delivered)throw Error('模型未调用 crop_image，图片未裁切。');job.technicalStatus='completed';if(creativeTask)syncTaskDelivery(creativeTask,job);persist();return `已将原图等分裁成 ${job.delivery.delivered} 张独立图片并保存到画布。未调用生图模型。`}if(decision.operation==='draft'){requireEffect(decision,'save_draft');check();creativeTask=createCreativeTask(project,job);trace('task_created',{taskId:creativeTask.id,sourceIds:creativeTask.sourceIds});const materialBinding=applyTaskMaterialRoles(project,creativeTask,job.selection,decision.materialRoles);trace('task_material_roles',{taskId:creativeTask.id,...materialBinding});creativeTask.constraints=[trim(job.text,3000)];job.taskContext=taskSnapshot(creativeTask)}if(creativeTask&&permitsEffect(decision,'save_draft')){requireEffect(decision,'save_draft');const revision=recordTaskRevision(creativeTask,{job,text:answer,kind:decision.stage==='plan'?'design':'analysis'});if(job.pendingActionProposal){const pending=createPendingAction(project,creativeTask,job,revision,job.pendingActionProposal);job.pendingActionId=pending.id;trace('pending_action_created',{id:pending.id,taskId:creativeTask.id,targetAssetId:pending.target_asset_id,sourceRevisionId:revision.id})}job.taskContext=taskSnapshot(creativeTask);trace('task_revision',{taskId:creativeTask.id,revisionId:revision.id,version:revision.version,status:revision.status,kind:revision.kind});persist()}return answer}
  let note='';let attempts=0;
  plan.batchId ||= job.id;
- const canvasStart=project.assets.length;
+ const canvasStart=nextCanvasSlot(project);
  for(const [index,item] of plan.items.entries())item.canvasSlot ??=canvasStart+index;
  const dependsOnPriorImage=/(上一张|前一张|前一幅|前一版|上一幅|刚生成的图|先生成.{0,8}再)/;
  const independent=plan.mode==='generate'&&!dependsOnPriorImage.test(job.text)&&plan.items.every(item=>!item.targetAssetId&&!dependsOnPriorImage.test([item.purpose,item.sellingPoint,item.visualDirection,item.newComposition,item.newScene,item.newCamera].join(' '))&&item.referenceIds.every(id=>project.uploads.some(upload=>upload.id===id)||project.assets.some(asset=>asset.id===id)));
  const configuredConcurrency=Number(env.FORMA_IMAGE_CONCURRENCY);
  const maxConcurrency=Number.isInteger(configuredConcurrency)&&configuredConcurrency>=1?Math.min(IMAGE_CONCURRENCY,configuredConcurrency):IMAGE_CONCURRENCY;
- const concurrency=independent?Math.min(maxConcurrency,plan.items.filter(item=>item.status!=='completed').length):1;
+ const pending=plan.items.filter(item=>item.status!=='completed'&&(!job.retryItemId||item.id===job.retryItemId));
+ const concurrency=independent?Math.min(maxConcurrency,pending.length):1;
  trace('execution_schedule',{concurrency,independent,planned:plan.items.length});
  const imageReserved=new Set();
  const runItem=async item=>{
@@ -335,7 +337,6 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
   }
   job.delivery=deliveryStatus(job);persist();return {failed:false};
  };
- const pending=plan.items.filter(item=>item.status!=='completed');
  const active=new Set();let next=0,stopped=false,abortError=null;
  while(next<pending.length||active.size){
   while(!stopped&&active.size<concurrency&&next<pending.length){
