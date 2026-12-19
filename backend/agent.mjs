@@ -1,4 +1,4 @@
-import {boundRequest,isOverflow,checkVisualFiles} from './context-budget.mjs';
+import {windowUsage,boundRequest,isOverflow,checkVisualFiles} from './context-budget.mjs';
 import {rememberVisuals} from './design-memory.mjs';
 import {materialCatalog,withSources,IMAGE_INPUT_LIMIT} from './run-context.mjs';
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
@@ -123,7 +123,7 @@ export async function runAgent({project,job,stageAsset=()=>{},catalog=materialCa
   check();
   emit('planning',step?'根据工具结果继续处理':'理解需求与所选素材');
   const model='glm-5.3-flash';
-  boundRequest(messages,availableTools,trace);
+  boundRequest(messages,availableTools,trace,env);
   trace('agent_request',{planItemId:job.planItem?.id||null,step,model,messages,availableTools:availableTools.map(t=>t.function.name),toolChoice:'auto',maxTokens:8192,reasoningEffort:'low'});
   const started=Date.now();const request=()=>fetcher('https://open.bigmodel.cn/api/paas/v4/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${env.ZHIPU_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({model,messages,tools:availableTools,tool_choice:'auto',max_tokens:8192,reasoning_effort:'low',thinking:{type:'enabled',clear_thinking:false},stream:false}),signal:requestSignal(180000)});
   const reservation=budget.reserve(job.id,5);
@@ -145,7 +145,7 @@ export async function runAgent({project,job,stageAsset=()=>{},catalog=materialCa
   check();
   if(!msg)throw Error('理解模型未返回有效结果。');
   trace('agent_output',{elapsedMs:Date.now()-started,planItemId:job.planItem?.id||null,step,model,rawMessage:msg,usage:result.usage||null});
-  job.usage.push({model,...result.usage,phase:'execution',elapsedMs:Date.now()-started,planItemId:job.planItem?.id,step});persist();
+  job.usage.push({model,...result.usage,...windowUsage(result.usage,env),phase:'execution',elapsedMs:Date.now()-started,planItemId:job.planItem?.id,step});persist();
   if(!msg.tool_calls?.length){
    if(job.planItem&&!imageAttempted){if(!missingToolCorrected){missingToolCorrected=true;audit('tool_missing',{planItemId:job.planItem.id,expectedTool:job.planItem.targetAssetId?'edit_image':'create_image',modelReplyLength:String(msg.content||'').length});emit('tool_missing','模型只回复文字，正在要求其执行图片工具',{planItemId:job.planItem.id});messages.push({role:'assistant',content:msg.content||''},{role:'user',content:`这是一项明确的图片任务。请立即调用 ${job.planItem.targetAssetId?'edit_image':'create_image'}；若不能调用则明确报错，不能只用文字声称完成。`});continue}throw Error('模型未调用图片工具，本张图片未生成。')}
    const visibleContent=cleanAssistantOutput(msg.content);

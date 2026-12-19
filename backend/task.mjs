@@ -1,5 +1,5 @@
 import {offer,revisionOptions,bindDesignInputs} from './choices.mjs';
-import {boundRequest,isOverflow,checkVisualFiles} from './context-budget.mjs';
+import {windowUsage,boundRequest,isOverflow,checkVisualFiles} from './context-budget.mjs';
 import {memoryInstructions,updateMemory,memoryFor,relevantProfiles} from './design-memory.mjs';
 import {deliverySummary} from './delivery-summary.mjs';
 import {planningInstructions,executionDirection} from './planning-instructions.mjs';
@@ -204,7 +204,7 @@ async function requestPlan({project,job,env,budget,dataDir,fetcher,emit,signal,r
  const input=buildPlanningInput({project,job,dataDir,repairReason,catalog,contextSnapshot});
  const {messages,relatedTaskId,selectionSource,briefSource,historyCount=0}=input;
  if(repairReason&&!messages.some(message=>typeof message.content==='string'&&message.content.includes(repairReason)))messages.push({role:'user',content:`上一版输出需要修正：${repairReason}。只返回一个完整、合法的 JSON 对象，不要附加正文。`});
- boundRequest(messages,[],trace);
+ boundRequest(messages,[],trace,env);
  const payload={model:'glm-5.3-flash',messages,max_tokens:8192,reasoning_effort:'low',thinking:{type:'enabled',clear_thinking:false},stream:false};
  trace('planning_input',{purpose:'delivery_plan',retry:!!repairReason,repairReason,model:payload.model,parameters:{max_tokens:payload.max_tokens,reasoning_effort:payload.reasoning_effort,thinking:payload.thinking,stream:payload.stream},messages,contextSources:{briefSource,currentUserText:true,historyMessages:historyCount||contextSnapshot.recentTurns.length,sourceJobIds:contextSnapshot.recentTurns.map(t=>t.sourceJobId),selectedIds:job.selection||[],relatedTaskId,selectionSource,uploadMetadataCount:project.uploads?.length||0,assetMetadataCount:project.assets?.length||0}});
  const started=Date.now();const request=()=>fetcher('https://open.bigmodel.cn/api/paas/v4/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${env.ZHIPU_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(90000)]):AbortSignal.timeout(90000)});
@@ -218,7 +218,7 @@ async function requestPlan({project,job,env,budget,dataDir,fetcher,emit,signal,r
  let data;
  try{data=await response.json()}catch{throw Error('规划服务响应不是合法 JSON，本轮未保存方案或调用生图。')}
  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('规划服务响应结构无效，本轮未保存方案或调用生图。');
- trace('planning_output',{elapsedMs:Date.now()-started,model:payload.model,rawMessage:data.choices?.[0]?.message||null,usage:data.usage||null});job.usage.push({model:payload.model,...data.usage,phase:'planning',elapsedMs:Date.now()-started});return {...data.choices?.[0]?.message,seen:input.seen};
+ trace('planning_output',{elapsedMs:Date.now()-started,model:payload.model,rawMessage:data.choices?.[0]?.message||null,usage:data.usage||null});job.usage.push({model:payload.model,...data.usage,...windowUsage(data.usage,env),phase:'planning',elapsedMs:Date.now()-started});return {...data.choices?.[0]?.message,seen:input.seen};
 }
 
 export async function runTask({project,job,env,budget,dataDir,emit,persist,fetcher=fetch,signal,audit=()=>{},trace=()=>{}}){

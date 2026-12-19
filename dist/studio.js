@@ -43,6 +43,8 @@ function runSummary(job){
  const seconds=ms=>(ms/1000).toFixed(1)+' 秒';
  const total=(phase,id)=>job.usage?.filter(u=>u.phase===phase&&(!id||u.planItemId===id)).reduce((n,u)=>n+(u.elapsedMs||0),0);
  if(total('planning'))lines.push('规划请求 '+seconds(total('planning')));
+ const percentages=(job.usage||[]).map(u=>u.inputPercent).filter(Number.isFinite);
+ if(percentages.length)lines.push('单次输入最高占用 '+Math.max(...percentages)+'%');
  const warnings=items.filter(i=>i.review?.status==='warning'||i.qualityFlags?.length);
  const status=warnings.length?' · '+warnings.length+' 张待复核':items.some(i=>i.review?.status==='checking')?' · 正在质检':items.some(i=>i.review?.status==='unavailable')?' · 质检未完成':'';
  const notes=[job.designMemory?.product?.visible,job.plan?.styleAnalysis?.preserve,job.plan?.designSummary].filter(t=>typeof t==='string'&&t);
@@ -53,9 +55,12 @@ function runSummary(job){
   const info=[item.designIntent,item.sellingPoint,item.visualDirection,item.copyDirection].filter(t=>typeof t==='string'&&t);
   const execution=total('execution',item.id),image=job.events?.find(e=>e.planItemId===item.id&&e.type==='image_timing')?.elapsedMs;
   if(execution||image)info.push([execution&&'执行请求 '+seconds(execution),image&&'生图 '+seconds(image)].filter(Boolean).join(' · '));
+  if(item.repair)info.push(({running:'正在修复',accepted:'已修复并复核',kept:'复核后保留原图',failed:'修复未完成，已保留原图'})[item.repair.status]);
+  const restore=item.repair?.status==='accepted'&&state.project.assets.find(a=>a.id===item.assetId)?.versions.at(-1)?.image===item.repair.candidate;
   if(item.review)info.push(({ok:'预览质检未发现明显问题',checking:'正在检查成图',unavailable:'质检未完成，可自行检查',warning:'建议复核'})[item.review.status],...(item.review.issues||[]).map(i=>i.kind+' · '+i.detail));
   if(item.qualityFlags?.length&&item.review?.status!=='warning')info.push('发现完全相同的图片');
   return `<li><strong>${item.order}. ${esc(item.purpose)}</strong>${[...new Set(info)].map(t=>`<div>${esc(t)}</div>`).join('')}
+   ${restore?`<button type="button" data-original="${esc(item.assetId)}" data-index="${item.repair.originalIndex}">恢复修复前版本</button>`:''}
    ${prompt?`<details class="image-instruction" data-job="${esc(job.id)}" data-item="${esc(item.id)}" data-run="${esc(job.id+'-prompt-'+item.id)}" ${expandedRuns.get(job.id+'-prompt-'+item.id)?'open':''}><summary>查看生图提示词</summary><p>正在读取…</p></details>`:''}</li>`;
  }).join('');
  return `<details class="run-summary" data-run="${esc(job.id+'-'+job.status)}" ${open?'open':''}>
@@ -128,6 +133,8 @@ function choiceMarkup(m,p){
  return `<section class="message assistant choice-card"><small>Forma</small><strong>${esc(card.question)}</strong><div>${options||(!disabled?'<button type="button" data-supply>补充信息</button>':'')}</div></section>`;
 }
 $('#messages').addEventListener('click',async e=>{
+ const restore=e.target.closest('[data-original]');
+ if(restore&&!active()&&!mutating)return action('edit',{id:restore.dataset.original,restore:Number(restore.dataset.index)});
  const target=e.target.closest('[data-choice],[data-supply]');
  if(!target||mutating||uploading||submitting||active())return;
  if(target.hasAttribute('data-supply')){$('#prompt').focus();return}

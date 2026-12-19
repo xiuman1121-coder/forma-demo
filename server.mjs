@@ -43,6 +43,7 @@ for(const job of state.jobs)if(job.status==='running'||job.status==='pending'&&!
     if(j.error?.startsWith('服务重启')&&asset.source.jobId===j.id&&asset.source.planItemId===i.id&&!state.assets.some(a=>a.id===asset.id)&&/^\/media\/[a-f0-9-]+\.(png|jpg)$/.test(url)&&statSync(path.join(dataDir,url.slice(1)),{throwIfNoEntry:false})?.size===size)state.assets.push(asset);
     delete i.pendingFile;
    }
+   if(i.repair?.status==='running')i.repair.status='failed';
    if(i.review?.status==='checking')i.review={status:'unavailable',summary:'服务重启，检查未完成'};
    const saved=state.assets.find(a=>a.source?.jobId===j.id&&a.source.planItemId===i.id);
    if(saved&&i.status!=='completed'&&j.error?.startsWith('服务重启')){i.status='completed';i.assetId=saved.id}
@@ -262,7 +263,7 @@ const server=http.createServer(async(req,res)=>{
     const controller=new AbortController();controllers.set(job.id,controller);
     job.status='running';persist();
     runTask({project:state,job,env,budget,dataDir,emit,persist,fetcher,signal:controller.signal,audit,trace}).then(text=>{if(job.cancelled)return;job.delivery=deliveryStatus(job);state.messages.push({role:'assistant',text,jobId:job.id});job.status=job.needsInput?'pending':job.plan?.items.length?job.technicalStatus:'completed'}).catch(e=>{if(job.cancelled)return;job.delivery=deliveryStatus(job);const imageSaved=job.delivery.delivered||state.assets.some(asset=>asset.source?.jobId===job.id&&asset.versions.some(version=>typeof version.image==='string'&&version.image.startsWith('/media/')));job.status=imageSaved?'partial':'failed';job.technicalStatus=job.status;job.error=e.message;const task=state.creativeTasks.find(item=>item.id===job.creativeTaskId);if(task)task.status=job.status;if(job.pendingActionId){const {action}=resolvePendingAction(state,job.pendingActionId);if(action)transitionPendingAction(action,imageSaved?'completed':'failed',job.id,{resultAssetId:state.assets.find(asset=>asset.source?.jobId===job.id)?.id||null,reason:imageSaved?null:e.message})}state.messages.push({role:'assistant',text:imageSaved?job.delivery.planned?`部分作品已保存到画布，后续处理暂时中断。${job.delivery.delivered}/${job.delivery.planned} 张已交付。`:'图片已生成并保存，后续处理暂时中断。你可以在画布上查看或导出作品。':e.name==='TimeoutError'?'处理时间较长，本次已暂停。你可以稍后继续。':e.message,jobId:job.id})}).finally(()=>{if(!job.cancelled)recordGeneration(job);job.finishedAt=new Date().toISOString();controllers.delete(job.id);audit('task_finished',{taskType:job.taskType||null,status:job.status,technicalStatus:job.technicalStatus,delivery:job.delivery,error:job.error||null});trace('task_finished',{status:job.status,technicalStatus:job.technicalStatus,creativeTaskId:job.creativeTaskId||null,delivery:job.delivery,error:job.error||null,usage:job.usage});
-     if(fetcher===fetch||env.FORMA_VISUAL_REVIEW==='1')review(state,job,()=>{if(server.listening&&store.find(state.id)===state){store.save(state);revision=randomUUID()}});
+     if(fetcher===fetch||env.FORMA_VISUAL_REVIEW==='1')review(state,job,()=>{if(server.listening&&store.find(state.id)===state){if(job.plan.items.some(i=>i.repair?.status==='accepted'))state.version=randomUUID();store.save(state);revision=randomUUID()}});
      persist()});
     return json(202,snapshot());
    }
