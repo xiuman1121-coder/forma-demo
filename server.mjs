@@ -1,7 +1,10 @@
+import {resolveChoice} from './backend/choices.mjs';
+import {reviewer} from './backend/review.mjs';
+import {projectStore,blank} from './backend/projects.mjs';
 import {thumbnail} from './backend/thumbnail.mjs';
 import {readFile} from 'node:fs/promises';
 import http from 'node:http';
-import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync,statSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID,createHash} from 'node:crypto';
@@ -17,22 +20,46 @@ export function createApp({base=defaultBase,dataDir=path.join(base,'.private'),e
 const root=path.join(base,'dist'),controllers=new Map();
 mkdirSync(path.join(dataDir,'media'),{recursive:true});
 const budget=new Budget(path.join(dataDir,'budget.json'),8000);
+const review=reviewer({dataDir,env,budget,fetcher});
 const auth=createAuth(env),publicOrigin=String(env.FORMA_PUBLIC_ORIGIN||'').replace(/\/$/,'');
 if(publicOrigin&&(!publicOrigin.startsWith('https://')||!auth.enabled))throw Error('公网访问必须配置 HTTPS 地址、固定账号、密码哈希和会话密钥');
 const loginAttempts=new Map();
-const state=readJSON(path.join(dataDir,'project.json'),{brief:'',messages:[],uploads:[],assets:[],jobs:[]});
-ensureCreativeTasks(state);
+const store=projectStore(dataDir);
+let revision=randomUUID();
+for(const state of store.live()){
+ const before=JSON.stringify(state);
+ state.version ||= randomUUID();
+ ensureCreativeTasks(state);
 for(const job of state.jobs)if(job.status==='running'||job.status==='pending'&&!job.finishedAt){for(const item of job.plan?.items||[])if(item.status==='running')item.status='pending';job.delivery=deliveryStatus(job);job.status=job.delivery.delivered?'partial':'failed';job.error='服务重启，任务已停止。不会自动重试。';const task=state.creativeTasks.find(item=>item.id===job.creativeTaskId);if(task)task.status=job.status;if(job.pendingActionId){const {action}=resolvePendingAction(state,job.pendingActionId);if(action)transitionPendingAction(action,'failed',job.id,{reason:'server_restarted'})}}
-state.id ||= randomUUID();state.archived ||= [];state.trash ||= [];
-function initCanvas(){
- state.removedAssets ||= [];
+  state.removedAssets ||= [];
  // Migrate deletes saved before generation undo was added.
  state.canvasUndo ??= [...new Set(state.removedAssets.map(entry=>entry.group))].map(group=>({group}));
  state.canvasRedo ||= [];
+ for(const j of state.jobs){
+  for(const i of j.plan?.items||[]){
+   if(i.pendingFile){
+    const {asset,size}=i.pendingFile;
+    const url=asset.versions[0].image;
+    if(j.error?.startsWith('服务重启')&&asset.source.jobId===j.id&&asset.source.planItemId===i.id&&!state.assets.some(a=>a.id===asset.id)&&/^\/media\/[a-f0-9-]+\.(png|jpg)$/.test(url)&&statSync(path.join(dataDir,url.slice(1)),{throwIfNoEntry:false})?.size===size)state.assets.push(asset);
+    delete i.pendingFile;
+   }
+   if(i.review?.status==='checking')i.review={status:'unavailable',summary:'服务重启，检查未完成'};
+   const saved=state.assets.find(a=>a.source?.jobId===j.id&&a.source.planItemId===i.id);
+   if(saved&&i.status!=='completed'&&j.error?.startsWith('服务重启')){i.status='completed';i.assetId=saved.id}
+  }
+  if(j.error?.startsWith('服务重启')){
+   j.delivery=deliveryStatus(j);
+   if(j.delivery.delivered){
+    j.status=j.delivery.planned===j.delivery.delivered?'completed':'partial';
+    j.technicalStatus=j.status;
+    if(!state.messages.some(m=>m.role==='assistant'&&m.jobId===j.id))state.messages.push({role:'assistant',jobId:j.id,text:'服务重启后已恢复 '+j.delivery.delivered+' 张作品，未自动重试。'});
+   }
+  }
+ }
+ if(before!==JSON.stringify(state))store.save(state);
 }
-initCanvas();
-let revision;
-const persist=()=>{writeJSON(path.join(dataDir,'project.json'),state);revision=randomUUID()};persist();
+function access(state){
+const persist=()=>{state.version=randomUUID();store.save(state);revision=randomUUID()};
 function rememberCanvas(entry){
  state.canvasUndo.push(entry);
  state.canvasRedo=[];
@@ -69,15 +96,16 @@ function applyCanvas({ids,group,positions}){
  state.removedAssets=state.removedAssets.filter(entry=>entry.group!==group);
  return {ids:restored.map(entry=>entry.asset.id)};
 }
-persist();
 const timestamp=value=>{const parsed=Date.parse(value||'');return Number.isFinite(parsed)?parsed:0};
 const lastConversationAt=project=>(project.jobs||[]).reduce((latest,job)=>Math.max(latest,timestamp(job.startedAt)),timestamp(project.createdAt));
-const snapshot=(current=state)=>({revision,readOnly:current!==state,ownerId:state.id,backgroundBusy:state.jobs.some(j=>j.status==='running'),project:Object.fromEntries(Object.entries(current).filter(([k])=>!['archived','trash','removedAssets','canvasUndo','canvasRedo'].includes(k))),projects:[state,...state.archived].filter(p=>p.messages?.length||p.uploads?.length||p.assets?.length).sort((a,b)=>lastConversationAt(b)-lastConversationAt(a)||a.id.localeCompare(b.id)).map(p=>({id:p.id,title:p.title||'未命名项目',cover:p.assets?.at(-1)?.versions.at(-1)?.image||p.uploads?.find(u=>u.previewUrl||u.url)?.previewUrl||p.uploads?.find(u=>u.url)?.url,createdAt:p.createdAt||p.jobs?.[0]?.startedAt||p.assets?.[0]?.versions?.[0]?.at||null})),undoAssetsAvailable:!!state.canvasUndo.at(-1)?.group,canUndoCanvas:!!state.canvasUndo.length,canRedoCanvas:!!state.canvasRedo.length,budget:budget.snapshot(),configured:{brain:!!env.ZHIPU_API_KEY,image:!!env.ARK_API_KEY}});
+const snapshot=(current=state)=>({revision,readOnly:current!==state,ownerId:state.id,backgroundBusy:state.jobs.some(j=>j.status==='running'),project:Object.fromEntries(Object.entries(current).filter(([k])=>!['archived','trash','removedAssets','canvasUndo','canvasRedo'].includes(k))),projects:store.live().filter(p=>p.messages?.length||p.uploads?.length||p.assets?.length).sort((a,b)=>lastConversationAt(b)-lastConversationAt(a)||a.id.localeCompare(b.id)).map(p=>({id:p.id,running:p.jobs.some(j=>j.status==='running'),title:p.title||'未命名项目',cover:p.assets?.at(-1)?.versions.at(-1)?.image||p.uploads?.find(u=>u.previewUrl||u.url)?.previewUrl||p.uploads?.find(u=>u.url)?.url,createdAt:p.createdAt||p.jobs?.[0]?.startedAt||p.assets?.[0]?.versions?.[0]?.at||null})),undoAssetsAvailable:!!state.canvasUndo.at(-1)?.group,canUndoCanvas:!!state.canvasUndo.length,canRedoCanvas:!!state.canvasRedo.length,budget:budget.snapshot(),configured:{brain:!!env.ZHIPU_API_KEY,image:!!env.ARK_API_KEY}});
+return {persist,rememberCanvas,applyCanvas,recordGeneration,snapshot};
+}
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.zip':'application/zip'};
 async function body(req){let data='';for await(const chunk of req){data+=chunk;if(data.length>32*1024*1024)throw Error('文件过大，图片请小于 8 MB')}let parsed;try{parsed=JSON.parse(data||'{}')}catch{throw Error('请求 JSON 格式无效')}if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error('请求 JSON 必须是对象');return parsed}
 async function rawBody(req,limit){const chunks=[];let length=0;for await(const chunk of req){length+=chunk.length;if(length>limit)throw Error('图片请小于 8 MB');chunks.push(chunk)}return Buffer.concat(chunks,length)}
 function validImage(bytes,type){return type==='image/png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):type==='image/jpeg'?bytes[0]===255&&bytes[1]===216:type==='image/webp'&&bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP'}
-return http.createServer(async(req,res)=>{
+const server=http.createServer(async(req,res)=>{
  const json=(status,obj)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
  try{
   const allowedOrigins=[`http://127.0.0.1:${port}`,`http://localhost:${port}`,...(publicOrigin?[publicOrigin]:[])];
@@ -106,7 +134,7 @@ return http.createServer(async(req,res)=>{
    if(p==='/logout'&&req.method==='POST'){res.writeHead(303,{Location:'/login','Set-Cookie':auth.clear(secure),'Cache-Control':'no-store'});return res.end()}
   }
   if(p==='/api/image-prompt'&&req.method==='GET'){
-   const owner=[state,...state.archived].find(project=>project.id===url.searchParams.get('project'));
+   const owner=store.find(url.searchParams.get('project'));
    const job=owner?.jobs?.find(j=>j.id===url.searchParams.get('job'));
    const item=job?.plan?.items?.find(i=>i.id===url.searchParams.get('item'));
    if(!item||!/^[a-f0-9-]+$/i.test(job.id))return json(404,{error:'找不到对应作品'});
@@ -117,19 +145,25 @@ return http.createServer(async(req,res)=>{
   }
   if(p==='/api/state'&&req.method==='GET'){
    const view=url.searchParams.get('view');
-   const current=view&&view!==state.id?state.archived.find(a=>a.id===view):state;
+   const state=url.searchParams.has('project')?store.find(url.searchParams.get('project')):store.current;
+   if(!state)return json(404,{error:'项目不存在'});
+   const {snapshot}=access(state);
+   const current=view?store.find(view):state;
    if(!current)return json(404,{error:'项目不存在'});
    if(url.searchParams.get('since')===revision){res.writeHead(204,{'Cache-Control':'no-store'});return res.end()}
    return json(200,snapshot(current));
   }
   if(p==='/api/upload-image'&&req.method==='POST'){
+   const state=store.find(req.headers['x-forma-project-id']);
+   if(!state)return json(409,{error:'项目已变化'});
+   const {persist,snapshot}=access(state);
    if(req.headers['content-type']!=='application/octet-stream')return json(415,{error:'图片上传格式无效'});
    if(state.jobs.some(j=>j.status==='running'))return json(409,{error:'任务执行中，请稍后添加图片'});
    if(req.headers['x-forma-project-id']!==state.id)return json(409,{error:'项目已切换，请刷新后重试'});
    const type=req.headers['x-forma-image-type'],previewLength=Number(req.headers['x-forma-preview-bytes']);
    if(!['image/png','image/jpeg','image/webp'].includes(type)||!Number.isSafeInteger(previewLength)||previewLength<0||previewLength>1024*1024)return json(400,{error:'图片格式无效'});
    const raw=await rawBody(req,9*1024*1024),bytes=raw.subarray(previewLength);
-   if(req.headers['x-forma-project-id']!==state.id||state.jobs.some(j=>j.status==='running'))return json(409,{error:'项目状态已变化，请重新上传'});
+   if(store.find(state.id)!==state||state.jobs.some(j=>j.status==='running'))return json(409,{error:'项目状态已变化，请重新上传'});
    const uploaded=u=>json(200,req.headers['x-forma-compact']==='1'?{upload:u,uploadedId:u.id}:{...snapshot(),uploadedId:u.id});
    if(bytes.length<12||bytes.length>8*1024*1024||!validImage(bytes,type))return json(400,{error:'图片大小或格式无效'});
    const preview=raw.subarray(0,previewLength);
@@ -145,33 +179,32 @@ return http.createServer(async(req,res)=>{
   }
   if(p.startsWith('/api/')&&req.method==='POST'){
    if(!req.headers['content-type']?.startsWith('application/json'))return json(415,{error:'需要 JSON'});
-   const b=await body(req);if(b.projectId&&b.projectId!==state.id&&p!=='/api/open')return json(409,{error:'项目已切换，请刷新后重试'});const active=state.jobs.find(j=>j.status==='running');
+   const b=await body(req);
+   if(publicOrigin&&!b.projectId&&p!=='/api/open')return json(409,{error:'请刷新后再操作当前项目'});
+   const state=b.projectId?store.find(b.projectId):store.current;
+   if(!state)return json(409,{error:'项目已变化，请刷新后重试'});
+   const {persist,rememberCanvas,applyCanvas,recordGeneration,snapshot}=access(state);
+   const active=state.jobs.find(j=>j.status==='running');
+   if(b.expectedVersion&&b.expectedVersion!==state.version&&!['/api/cancel','/api/open','/api/new'].includes(p))return json(409,{error:'项目有新变化，已保留你的输入，请更新后再试'});
    if(p==='/api/cancel'){
     if(active&&(!b.jobId||b.jobId===active.id)){active.cancelled=true;recordGeneration(active);for(const item of active.plan?.items||[])if(item.status==='running')item.status='pending';active.delivery=deliveryStatus(active);active.status=active.delivery.delivered?'partial':'cancelled';active.finishedAt=new Date().toISOString();const task=state.creativeTasks.find(item=>item.id===active.creativeTaskId);if(task)task.status=active.status;controllers.get(active.id)?.abort();if(active.pendingActionId){const {action}=resolvePendingAction(state,active.pendingActionId);if(action)transitionPendingAction(action,'failed',active.id,{reason:'cancelled'})}state.messages.push({role:'assistant',text:active.delivery.delivered?`已停止，已保存 ${active.delivery.delivered}/${active.delivery.planned} 张作品。`:'已停止。你可以修改需求后继续。',jobId:active.id});persist()}
     return json(200,snapshot());
    }
    if(p==='/api/new'||p==='/api/open'){
-    if(p==='/api/open'&&b.id===state.id)return json(200,snapshot());
-    if(active)return json(409,{error:'请先等待当前创作完成'});
-    const {archived,trash,...current}=state;
-    const target=p==='/api/new'?{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:[]}:archived.find(a=>a.id===b.id);
-    if(!target)throw Error('项目不存在');
-    const rest=archived.filter(a=>a.id!==target.id);if(current.messages.length||current.uploads.length||current.assets.length)rest.unshift(current);
-    Object.assign(state,{productProfiles:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:null,canvasRedo:[]},target,{archived:rest,trash});initCanvas();ensureCreativeTasks(state);persist();return json(200,snapshot());
+    const target=p==='/api/new'?blank():store.find(b.id);
+    if(!target)return json(404,{error:'项目不存在'});
+    store.open(target);revision=randomUUID();return json(200,access(target).snapshot());
    }
    if(p==='/api/delete'){
-    if(active)return json(409,{error:'请先等待当前创作完成'});
-    const archived=state.archived.filter(a=>a.id!==b.id);
-    const {archived:discardArchived,trash:discardTrash,...current}=state;
-    const target=b.id===state.id?current:state.archived.find(a=>a.id===b.id);
+    const target=store.find(b.id);
     if(!target)return json(404,{error:'项目不存在'});
-    const next=b.id===state.id?(archived.shift()||{id:randomUUID(),createdAt:new Date().toISOString(),title:'',brief:'',messages:[],uploads:[],assets:[],jobs:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:[]}):current;
-    state.trash.unshift({...structuredClone(target),deletedAt:new Date().toISOString()});
-    Object.assign(state,{productProfiles:[],creativeTasks:[],activeCreativeTaskId:null,removedAssets:[],canvasUndo:null,canvasRedo:[]},next,{archived,trash:state.trash});initCanvas();ensureCreativeTasks(state);persist();return json(200,{...snapshot(),deletedProjectId:b.id});
+    if(target.jobs.some(j=>j.status==='running'||j.plan?.items?.some(i=>i.review?.status==='checking')))return json(409,{error:'这个项目仍在创作，请先停止任务'});
+    store.remove(target);revision=randomUUID();
+    return json(200,{...access(target===state?store.current:state).snapshot(),deletedProjectId:b.id});
    }
    if(p==='/api/restore'){
-    const target=state.trash.find(a=>a.id===b.id);if(!target)return json(404,{error:'待恢复项目不存在'});
-    state.trash=state.trash.filter(a=>a.id!==b.id);const {deletedAt,...restored}=target;state.archived.unshift(restored);persist();return json(200,snapshot());
+    const target=store.projects.get(b.id);if(!target?.deletedAt)return json(404,{error:'待恢复项目不存在'});
+    store.restore(target);revision=randomUUID();return json(200,snapshot());
    }
    if(['/api/move-assets','/api/remove-assets','/api/undo-assets','/api/undo-canvas','/api/redo-canvas'].includes(p)){
     if(active)return json(409,{error:'请等待当前创作完成后再操作画布'});
@@ -200,6 +233,8 @@ return http.createServer(async(req,res)=>{
     if(previousPlan){b.text=previousPlan.text;b.selection=previousPlan.selection;b.requestId=b.requestId||randomUUID()}
     const previous=state.jobs.find(j=>j.requestId===b.requestId);if(previous)return json(200,snapshot());
     if(active)return json(409,{error:'请等待当前任务结束'});
+    const verified=b.answer&&!previousPlan?resolveChoice(state,b.answer):null;
+    if(verified)Object.assign(b,verified);
     if(!env.ZHIPU_API_KEY)return json(400,{error:'尚未配置智谱 API Key'});
     if(typeof b.text!=='string'||!b.text.trim()||b.text.length>6000||typeof b.requestId!=='string')throw Error('需求格式无效');
     const supplied=Array.isArray(b.selection)?[...new Set(b.selection)]:[];
@@ -207,13 +242,14 @@ return http.createServer(async(req,res)=>{
     if(!previousPlan&&[...b.text.matchAll(/@图片(\d+)/g)].some(([,n])=>!supplied[Number(n)-1]))return json(400,{error:'引用的图片编号不存在，请用 @ 重新选择。'});
     const selection=supplied;
     const job={startedAt:new Date().toISOString(),id:randomUUID(),requestId:b.requestId,text:b.text,explicitSelection:[...(previousPlan?.explicitSelection||selection)],selection,status:'pending',events:[],usage:[],technicalStatus:'pending',qualityStatus:'not_evaluated'};
+    if(verified){job.confirmedChoice=verified.confirmedChoice;state.jobs.at(-1).choice.picked=b.answer.id}
     if(previousPlan){job.plan=revisePlan(previousPlan.plan,[],previousPlan.id);
      if(b.itemId){
       job.retryItemId=b.itemId;
       job.plan.items=job.plan.items.map((item,i)=>item.id===b.itemId?item:structuredClone(previousPlan.plan.items[i]));
      }
      job.creativeTaskId=previousPlan.creativeTaskId||null;}
-    state.title ||= b.text.slice(0,24);state.messages.push({role:'user',text:previousPlan?(job.retryItemId?'重试第 '+job.plan.items.find(i=>i.id===job.retryItemId).order+' 张':'继续完成交付计划'):b.text,jobId:job.id,attachments:previousPlan?[]:supplied.map(id=>state.uploads.find(u=>u.id===id)||{id,url:state.assets.find(a=>a.id===id).versions.at(-1).image,label:state.assets.find(a=>a.id===id).title})});state.jobs.push(job);persist();
+    state.title ||= b.text.slice(0,24);state.messages.push({role:'user',text:previousPlan?(job.retryItemId?'重试第 '+job.plan.items.find(i=>i.id===job.retryItemId).order+' 张':'继续完成交付计划'):verified?.confirmedChoice.label||b.text,jobId:job.id,attachments:previousPlan?[]:supplied.map(id=>state.uploads.find(u=>u.id===id)||{id,url:state.assets.find(a=>a.id===id).versions.at(-1).image,label:state.assets.find(a=>a.id===id).title})});state.jobs.push(job);persist();
     const auditFile=path.join(dataDir,'audit',`${job.id}.json`);
     mkdirSync(path.dirname(auditFile),{recursive:true,mode:0o700});
     const auditRecord={jobId:job.id,projectId:state.id,taskType:null,selectedIds:selection,startedAt:job.startedAt,entries:[]};
@@ -225,7 +261,9 @@ return http.createServer(async(req,res)=>{
     const emit=(type,text,detail={})=>{job.events.push({type,text,...detail,at:new Date().toISOString()});persist()};
     const controller=new AbortController();controllers.set(job.id,controller);
     job.status='running';persist();
-    runTask({project:state,job,env,budget,dataDir,emit,persist,fetcher,signal:controller.signal,audit,trace}).then(text=>{if(job.cancelled)return;job.delivery=deliveryStatus(job);state.messages.push({role:'assistant',text,jobId:job.id});job.status=job.needsInput?'pending':job.plan?.items.length?job.technicalStatus:'completed'}).catch(e=>{if(job.cancelled)return;job.delivery=deliveryStatus(job);const imageSaved=job.delivery.delivered||state.assets.some(asset=>asset.source?.jobId===job.id&&asset.versions.some(version=>typeof version.image==='string'&&version.image.startsWith('/media/')));job.status=imageSaved?'partial':'failed';job.technicalStatus=job.status;job.error=e.message;const task=state.creativeTasks.find(item=>item.id===job.creativeTaskId);if(task)task.status=job.status;if(job.pendingActionId){const {action}=resolvePendingAction(state,job.pendingActionId);if(action)transitionPendingAction(action,imageSaved?'completed':'failed',job.id,{resultAssetId:state.assets.find(asset=>asset.source?.jobId===job.id)?.id||null,reason:imageSaved?null:e.message})}state.messages.push({role:'assistant',text:imageSaved?job.delivery.planned?`部分作品已保存到画布，后续处理暂时中断。${job.delivery.delivered}/${job.delivery.planned} 张已交付。`:'图片已生成并保存，后续处理暂时中断。你可以在画布上查看或导出作品。':e.name==='TimeoutError'?'处理时间较长，本次已暂停。你可以稍后继续。':e.message,jobId:job.id})}).finally(()=>{if(!job.cancelled)recordGeneration(job);job.finishedAt=new Date().toISOString();controllers.delete(job.id);audit('task_finished',{taskType:job.taskType||null,status:job.status,technicalStatus:job.technicalStatus,delivery:job.delivery,error:job.error||null});trace('task_finished',{status:job.status,technicalStatus:job.technicalStatus,creativeTaskId:job.creativeTaskId||null,delivery:job.delivery,error:job.error||null,usage:job.usage});persist()});
+    runTask({project:state,job,env,budget,dataDir,emit,persist,fetcher,signal:controller.signal,audit,trace}).then(text=>{if(job.cancelled)return;job.delivery=deliveryStatus(job);state.messages.push({role:'assistant',text,jobId:job.id});job.status=job.needsInput?'pending':job.plan?.items.length?job.technicalStatus:'completed'}).catch(e=>{if(job.cancelled)return;job.delivery=deliveryStatus(job);const imageSaved=job.delivery.delivered||state.assets.some(asset=>asset.source?.jobId===job.id&&asset.versions.some(version=>typeof version.image==='string'&&version.image.startsWith('/media/')));job.status=imageSaved?'partial':'failed';job.technicalStatus=job.status;job.error=e.message;const task=state.creativeTasks.find(item=>item.id===job.creativeTaskId);if(task)task.status=job.status;if(job.pendingActionId){const {action}=resolvePendingAction(state,job.pendingActionId);if(action)transitionPendingAction(action,imageSaved?'completed':'failed',job.id,{resultAssetId:state.assets.find(asset=>asset.source?.jobId===job.id)?.id||null,reason:imageSaved?null:e.message})}state.messages.push({role:'assistant',text:imageSaved?job.delivery.planned?`部分作品已保存到画布，后续处理暂时中断。${job.delivery.delivered}/${job.delivery.planned} 张已交付。`:'图片已生成并保存，后续处理暂时中断。你可以在画布上查看或导出作品。':e.name==='TimeoutError'?'处理时间较长，本次已暂停。你可以稍后继续。':e.message,jobId:job.id})}).finally(()=>{if(!job.cancelled)recordGeneration(job);job.finishedAt=new Date().toISOString();controllers.delete(job.id);audit('task_finished',{taskType:job.taskType||null,status:job.status,technicalStatus:job.technicalStatus,delivery:job.delivery,error:job.error||null});trace('task_finished',{status:job.status,technicalStatus:job.technicalStatus,creativeTaskId:job.creativeTaskId||null,delivery:job.delivery,error:job.error||null,usage:job.usage});
+     if(fetcher===fetch||env.FORMA_VISUAL_REVIEW==='1')review(state,job,()=>{if(server.listening&&store.find(state.id)===state){store.save(state);revision=randomUUID()}});
+     persist()});
     return json(202,snapshot());
    }
    if(p==='/api/export'){
@@ -287,6 +325,8 @@ return http.createServer(async(req,res)=>{
   res.writeHead(200,{'Content-Type':types[path.extname(target)]||'application/octet-stream','X-Content-Type-Options':'nosniff','Cache-Control':media&&!download?'private, max-age=86400, immutable':'no-store',...(download?{'Content-Disposition':`attachment; filename=forma-design${path.extname(target)}`}:{})});res.end(bytes);
  }catch(e){json(400,{error:e.code==='ENOENT'?'文件不存在':e.message})}
 });
+server.once('close',()=>{for(const c of controllers.values())c.abort();if(!controllers.size)store.close()});
+return server;
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const env=readEnv(path.join(defaultBase,'.env.local'));

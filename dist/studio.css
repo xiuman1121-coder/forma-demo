@@ -141,3 +141,9 @@ header #project-name{display:block;flex:1;min-width:0;max-width:calc(100% - 90px
 .run-summary .image-instruction summary{color:#435f39}
 .pending-upload{width:28px;height:28px;object-fit:cover;vertical-align:middle;border-radius:5px;margin-right:3px}
 #upload-status{max-width:50%;overflow:auto}
+
+.choice-card strong{font-size:14px;font-weight:500;line-height:1.5}
+.choice-card>div{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.choice-card button{display:flex;align-items:center;gap:8px;padding:8px 12px;background:white;color:#30422b;border:1px solid #d6dece;border-radius:12px;font:inherit;font-size:14px;line-height:1.45;text-align:left;overflow-wrap:anywhere}
+.choice-card button:enabled:hover,.choice-card button.picked{background:#eef3e8;border-color:#88a078;opacity:1}
+.choice-card img{height:44px;width:44px;border-radius:6px;object-fit:contain}

@@ -75,7 +75,7 @@ const instructions=`你是 Forma，面向中文用户的设计 Agent。根据当
 给用户的回复使用自然的纯文本：用短段落和必要的编号组织内容，不使用 Markdown 标题、加粗、代码围栏或表格标记。工具参数中的生图提示词不受这条展示规则限制。
 如果你在正式修订方案中提议“用户同意后修改一张已有作品”，必须先调用 propose_pending_action，使用真实 target_asset_id、确定的方向内容和最终 aspect_ratio；没有明确作品 ID 就先问用户，不要在回复文字里臆测。只讨论多个方向且没有默认选择时，结构化记录候选，不得暗选一个。此工具只登记提议，不会生成图片。
 优先执行用户本轮修改，其次参考 contextSnapshot.designMemory.activeRules 和商品档案 product。历史原话仅用于理解指代，已取消或被替代的要求不能复活。新建商品图时，把本张任务已绑定的商品原图 ID 放入 reference_ids。商品原图优先于生成图，仅参考用途的作品不能替换商品。若工具提供 observations，记录本次真实看到且没有 visualNote 的画布参考图的简短构图、背景和可见文字，不能描述尚未生成的结果。优先按 contextSnapshot.current.mentions 将用户原话中的「作品名」或旧版 @图片编号对应到素材 ID。遵守 planItem.referenceUses 标明的参考用途，生图工具中的图片顺序为修改目标（如有）在前、随后是 reference_ids 顺序。按此顺序明确各图用途，不将聊天中的 @编号直接写入生图指令。修改时只改变指定内容。你有商品海报方法：保留主体外观和品牌事实。产品参考用于保持商品一致，风格参考只用于提取色彩、光线、气氛和材质；仅在新建风格延展图时按照计划中的 newComposition 改变场景、机位与构图，不能直接复刻参考图。先理解本张 planItem 的 designIntent、copyDirection、sellingPoint 与整套交付规格，再决定信息层级、构图和是否需要额外设计文字。电商套图的各张图片应各自完成信息职责，不能只把有卖点表达目的的图片做成无字商品摄影；若本张设计意图明确是干净展示商品或平台要求无字，则可以选择 text_mode=none。用户或已采用方案给出明确文案时逐字执行；其余情况只依据用户提供的事实和图片可见特征写简短、可证实的文案，不得编造功效、价格、优惠、品牌或未经证实的卖点。缺少功能依据时可表达可见结构或真实使用场景，不把推测写成产品承诺。若没有可靠文字或用户要求无字，选择 text_mode=none，text_content 可省略或填空数组；有字时选择 text_mode=model_render，并在 text_content 中逐条给出准确原句、主副层级及具体位置、对齐、大小关系和避让，让生图模型直接完成，不调用 edit_text 叠默认字体。修改已有作品且用户要求原图设计文字保持不变时，使用 edit_image 的 text_mode=preserve，text_content 留空；不要误选 model_render 后漏填文案，也不要用 none 让原图文字消失。商品自身已有的标签文字不算额外设计文案。成图文字和版式未经核对不得声称已验收。reference_ids 只填本轮确实要引用的图片 ID，空数组就是不增加参考图，后端不会自动补入所有选中图片。修改已有作品必须用 edit_image 并填真实 asset_id，原作品已经自动作为输入，不要再填进 reference_ids；修改结果会作为新作品放到画布，原作品保留。新建图片用 create_image。用户或本轮交付计划明确了整套画幅比例时，在 aspect_ratio 填该最终比例，不要只把比例写在 prompt 中；未指定时可省略。需要图片时直接工具调用，不能只说马上开始。每轮最多一张图片、总共最多 5 步。根据实际结果决定下一步，失败不得声称成功、不得自动重试生图。完成时只描述已经落地的结果，不输出内部推理。只调用已提供工具。`;
-export async function runAgent({project,job,catalog=materialCatalog(project),contextSnapshot=null,env,budget,dataDir,emit,persist,fetcher=fetch,signal,audit=()=>{},trace=()=>{}}){
+export async function runAgent({project,job,stageAsset=()=>{},catalog=materialCatalog(project),contextSnapshot=null,env,budget,dataDir,emit,persist,fetcher=fetch,signal,audit=()=>{},trace=()=>{}}){
  const check=()=>{if(job.cancelled||signal?.aborted)throw Error('任务已停止，已完成的结果已保存。')};
  const requestSignal=ms=>signal?AbortSignal.any([signal,AbortSignal.timeout(ms)]):AbortSignal.timeout(ms);
  const refs=catalog.refs;
@@ -145,7 +145,7 @@ export async function runAgent({project,job,catalog=materialCatalog(project),con
   check();
   if(!msg)throw Error('理解模型未返回有效结果。');
   trace('agent_output',{elapsedMs:Date.now()-started,planItemId:job.planItem?.id||null,step,model,rawMessage:msg,usage:result.usage||null});
-  job.usage.push({model,...result.usage,phase:'execution',planItemId:job.planItem?.id,step});persist();
+  job.usage.push({model,...result.usage,phase:'execution',elapsedMs:Date.now()-started,planItemId:job.planItem?.id,step});persist();
   if(!msg.tool_calls?.length){
    if(job.planItem&&!imageAttempted){if(!missingToolCorrected){missingToolCorrected=true;audit('tool_missing',{planItemId:job.planItem.id,expectedTool:job.planItem.targetAssetId?'edit_image':'create_image',modelReplyLength:String(msg.content||'').length});emit('tool_missing','模型只回复文字，正在要求其执行图片工具',{planItemId:job.planItem.id});messages.push({role:'assistant',content:msg.content||''},{role:'user',content:`这是一项明确的图片任务。请立即调用 ${job.planItem.targetAssetId?'edit_image':'create_image'}；若不能调用则明确报错，不能只用文字声称完成。`});continue}throw Error('模型未调用图片工具，本张图片未生成。')}
    const visibleContent=cleanAssistantOutput(msg.content);
@@ -217,6 +217,8 @@ export async function runAgent({project,job,catalog=materialCatalog(project),con
      if(name==='create_image'&&(typeof args.title!=='string'||!args.title.trim()||args.title.length>120))throw Error('作品标题必须是 1–120 字的非空文字，本张图片未生成。');
      const selectedImageIds=chosen.filter(r=>r.kind!=='document').map(r=>r.id);
      if(!Array.isArray(args.reference_ids)||args.reference_ids.length>IMAGE_INPUT_LIMIT||new Set(args.reference_ids).size!==args.reference_ids.length||args.reference_ids.some(id=>typeof id!=='string'||!selectedImageIds.includes(id)))throw Error('Agent 提供了无效、重复或超量的参考素材 ID，本张图片未生成。');
+     const missing=job.requiredReferences?.filter(id=>!args.reference_ids.includes(id));
+     if(missing?.length)invalidImageText('本张缺少已绑定原图或风格参考，请按用途填入 reference_ids：'+missing.join('、'));
      const referenceIds=args.reference_ids;
      if(name==='edit_image'&&job.planItem?.targetAssetId&&args.asset_id!==job.planItem.targetAssetId)throw Error('待修改作品 ID 与本轮目标不一致，本张图片未生成。');
      emit('tool_params','已确认图像调用参数',{tool:name,args:safeArgs(name,args),model:IMAGE_MODEL,reserveFen:imageReserveFen(env)});
@@ -239,11 +241,14 @@ export async function runAgent({project,job,catalog=materialCatalog(project),con
       const data=await resp.json(),img=data.data?.[0];if(!img?.b64_json)throw Error('生图未返回图片数据，费用状态待核对。');
       check();const bytes=Buffer.from(img.b64_json,'base64');if(bytes.length<100||bytes.length>30*1024*1024)throw Error('图片数据无效');
       if(finalSize){const checkRatio=matchesRequestedRatio(bytes,finalSize);trace('image_ratio_check',{planItemId:job.planItem?.id||null,requested:finalSize.ratio,actual:checkRatio.actual,ok:checkRatio.ok});if(!checkRatio.ok)throw Error(`生图模型没有按要求输出 ${finalSize.ratio} 比例，图片未保存；请核对供应商费用后重试。`)}
-      const ext=bytes[0]===0x89?'png':'jpg',filename=randomUUID()+'.'+ext;mkdirSync(path.join(dataDir,'media'),{recursive:true});writeFileSync(path.join(dataDir,'media',filename),bytes);
+      const ext=bytes[0]===0x89?'png':'jpg',filename=randomUUID()+'.'+ext;mkdirSync(path.join(dataDir,'media'),{recursive:true});
       const image='/media/'+filename;
+      emit('image_timing','生图完成',{elapsedMs:Date.now()-requestStartedAt});
       trace('seedream_result',{elapsedMs:Date.now()-requestStartedAt,planItemId:job.planItem?.id||null,status:resp.status||200,ok:true,imageBytes:bytes.length,image,outputCount:data.data?.length||0});
       const canvasSlot=Number.isInteger(job.canvasSlot)?job.canvasSlot:nextCanvasSlot(project);
       const asset={id:randomUUID(),title:target?(job.planItem?.purpose||`${target.title} · 修改图`):(args.title||'新作品'),x:80+(canvasSlot%4)*430,y:100+Math.floor(canvasSlot/4)*650,source:{jobId:job.id,planItemId:job.planItem?.id||null,batchId:job.batchId||null,planOrder:job.planItem?.order||null,operation:name,textIntent,referenceIds:(target?validReferenceIds:referenceIds).filter(id=>project.uploads.some(u=>u.id===id)),assetIds:[...(target?[target.id]:[]),...referenceIds.filter(id=>project.assets.some(a=>a.id===id))],...(target?{parentAssetId:target.id,parentVersionIndex:target.versions.length-1}:{})},versions:[{image,layer:{text:'',x:8,y:12,size:56,color:'#ffffff'},at:new Date().toISOString()}]};
+      stageAsset(asset,bytes.length);
+      writeFileSync(path.join(dataDir,'media',filename),bytes,{mode:0o600,flush:true});
       rememberVisuals(project,args.observations,new Set(uncached));
       const later=job.batchId?project.assets.findIndex(other=>other.source?.batchId===job.batchId&&other.source?.planOrder>job.planItem?.order):-1;
       if(later<0)project.assets.push(asset);else project.assets.splice(later,0,asset);

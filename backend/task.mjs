@@ -1,3 +1,4 @@
+import {offer,revisionOptions,bindDesignInputs} from './choices.mjs';
 import {boundRequest,isOverflow,checkVisualFiles} from './context-budget.mjs';
 import {memoryInstructions,updateMemory,memoryFor,relevantProfiles} from './design-memory.mjs';
 import {deliverySummary} from './delivery-summary.mjs';
@@ -71,7 +72,7 @@ export function parsePlan(message,job,project){
  const selectedAssets=project.assets.filter(a=>selected.has(a.id));
  const resolveTarget=item=>{
   if(mode!=='edit')return null;
-  const id=item.targetAssetId;
+  const id=job.confirmedChoice?.kind==='target'&&job.confirmedChoice.assetId||item.targetAssetId;
   if(id){
    const inTask=job.taskContext?.delivered?.some(entry=>entry.assetId===id);
    if((selected.has(id)||inTask)&&project.assets.some(a=>a.id===id))return id;
@@ -89,7 +90,17 @@ export function parsePlan(message,job,project){
  const items=parsed.items.map((item,index)=>({id:randomUUID(),order:index+1,purpose:trim(item.purpose,100)||`作品 ${index+1}`,sellingPoint:trim(item.sellingPoint,200),designIntent:trim(item.designIntent,300),copyDirection:trim(item.copyDirection,300),visualDirection:trim(item.visualDirection,300),newComposition:trim(item.newComposition,300),newScene:trim(item.newScene,160),newCamera:trim(item.newCamera,160),aspectRatio,referenceIds:[...new Set([...productIds,...(Array.isArray(item.referenceIds)?item.referenceIds:job.selection||[])].filter(id=>available.has(id)))],targetAssetId:resolveTarget(item),status:'pending',assetId:null,error:null}));
  for(const [index,item] of items.entries()){
   if(mode==='edit')item.newComposition=item.newCamera=item.newScene='';
+  const deps=parsed.items[index].dependsOn;
+  if(deps!=null){
+   if(!Array.isArray(deps)||deps.some(n=>!Number.isInteger(n)||n<1||n>=item.order)||deps.length&&mode!=='generate')throw Error('依赖只能填写本轮已经排在前面的新图序号');
+   item.dependsOn=[...new Set(deps)];
+   if(item.referenceIds.length+item.dependsOn.length>IMAGE_INPUT_LIMIT)throw Error('依赖与参考图总数超过模型限制');
+  }
   const uses=parsed.items[index].referenceUses;
+  if(mode==='generate'&&roles){
+   const required=[...styles.filter(id=>styles.length===1||item.referenceIds.includes(id)),...(Array.isArray(uses)?uses.map(u=>u?.id):[])].filter(id=>job.selection.includes(id)&&available.has(id));
+   item.referenceIds=[...new Set([...item.referenceIds,...required])];
+  }
   item.referenceIds=item.referenceIds.filter(id=>id!==item.targetAssetId);
   item.referenceUses=Array.isArray(uses)?uses.filter(r=>item.referenceIds.includes(r?.id)&&typeof r.use==='string').map(r=>({id:r.id,use:trim(r.use,200)})):[];
  }
@@ -97,7 +108,7 @@ export function parsePlan(message,job,project){
   ['original','style_extension','layout_transfer'].includes(parsed.designMode)?parsed.designMode:
   styleExtension(job.text)?'style_extension':'original'; // legacy plans
  if(designMode==='style_extension'){
-  const weak=items.some(item=>!item.newComposition||!item.newScene||!item.newCamera||/(微调|略微|略有变化|位置调整|偏右|偏左|原有基础)/.test(item.newComposition));
+  const weak=items.some(item=>!item.newComposition||!item.newScene||!item.newCamera);
   const sameScene=items.some(item=>styleAnalysis?.sourceScene&&item.newScene===styleAnalysis.sourceScene);
   const samePlan=new Set(items.map(item=>`${item.newScene}|${item.newCamera}|${item.newComposition}`)).size!==items.length;
   const wrongPurpose=/(主图)/.test(job.text)&&items.some(item=>/(细节|特写)/.test(item.purpose)&&!/(整体|全貌)/.test(item.purpose));
@@ -165,7 +176,7 @@ export function revisePlan(previous,changes=[],revisionOf=null){
  return {version:(previous.version||1)+1,revisionOf,batchId:previous.batchId||revisionOf,createdAt:new Date().toISOString(),mode:previous.mode,designMode:previous.designMode,deliverySpec:previous.deliverySpec,sourceRevisionId:previous.sourceRevisionId,sourceId:previous.sourceId,styleAnalysis:previous.styleAnalysis||null,items:previous.items.map(item=>{
   if(item.status==='completed')return structuredClone(item);
   const change=updates.get(item.id)||{};
-  return {...item,purpose:trim(change.purpose??item.purpose,100),sellingPoint:trim(change.sellingPoint??item.sellingPoint,200),visualDirection:trim(change.visualDirection??item.visualDirection,300),referenceIds:Array.isArray(change.referenceIds)?change.referenceIds:item.referenceIds,status:'pending',error:null,startedAt:null};
+  return {...item,purpose:trim(change.purpose??item.purpose,100),sellingPoint:trim(change.sellingPoint??item.sellingPoint,200),visualDirection:trim(change.visualDirection??item.visualDirection,300),referenceIds:Array.isArray(change.referenceIds)?change.referenceIds:item.referenceIds,status:'pending',review:undefined,error:null,startedAt:null};
  })};
 }
 
@@ -181,7 +192,7 @@ export function buildPlanningInput({project,job,dataDir,repairReason='',catalog=
  candidateContext.taskCandidates.candidateIds=candidates.map(t=>t.id);
  candidateContext.taskCandidates.candidates=candidates.filter(t=>!known.has(t.id));
  const brief=taskSnapshot(related.task)?.latestDesignRevision?.content||(!ensureCreativeTasks(project).length?project.brief||'':'');
- const current={contextSnapshot,productProfiles:relevantProfiles(project,[...selected]),brief,selection:[...selected],selectionSource:inherited.source,relatedTask:taskSnapshot(related.task),planChoices:(related.task?.revisions||[]).filter(r=>['analysis','design'].includes(r.kind)).slice(-20).map(r=>({revisionId:r.id,label:revisionLabel(r),sourceJobId:r.jobId,status:r.status})),directionChoices:directionOptions(related.task),uploads:catalog.uploads,assets:catalog.assets,routingContext:candidateContext};
+ const current={confirmedChoice:job.confirmedChoice,contextSnapshot,productProfiles:relevantProfiles(project,[...selected]),brief,selection:[...selected],selectionSource:inherited.source,relatedTask:taskSnapshot(related.task),planChoices:(related.task?.revisions||[]).filter(r=>['analysis','design'].includes(r.kind)).slice(-20).map(r=>({revisionId:r.id,label:revisionLabel(r),sourceJobId:r.jobId,status:r.status})),directionChoices:directionOptions(related.task),uploads:catalog.uploads,assets:catalog.assets,routingContext:candidateContext};
  const seen=new Set();
  const visualIds=[...new Set([...selected,...contextSnapshot.historicalVisualIds])];
  checkVisualFiles(visualIds.map(id=>catalog.refs.find(r=>r.id===id)),dataDir);
@@ -207,7 +218,7 @@ async function requestPlan({project,job,env,budget,dataDir,fetcher,emit,signal,r
  let data;
  try{data=await response.json()}catch{throw Error('规划服务响应不是合法 JSON，本轮未保存方案或调用生图。')}
  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('规划服务响应结构无效，本轮未保存方案或调用生图。');
- trace('planning_output',{elapsedMs:Date.now()-started,model:payload.model,rawMessage:data.choices?.[0]?.message||null,usage:data.usage||null});job.usage.push({model:payload.model,...data.usage,phase:'planning'});return {...data.choices?.[0]?.message,seen:input.seen};
+ trace('planning_output',{elapsedMs:Date.now()-started,model:payload.model,rawMessage:data.choices?.[0]?.message||null,usage:data.usage||null});job.usage.push({model:payload.model,...data.usage,phase:'planning',elapsedMs:Date.now()-started});return {...data.choices?.[0]?.message,seen:input.seen};
 }
 
 export async function runTask({project,job,env,budget,dataDir,emit,persist,fetcher=fetch,signal,audit=()=>{},trace=()=>{}}){
@@ -220,7 +231,7 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
  let decision=null;
  let plan=job.plan;
  let pendingExecution=null;
- let memory=null,seen=new Set();
+ let memory=null,seen=new Set(),choice=null;
  const remember=task=>{
   const observed={...memory,visible:memory?.visible||plan?.styleAnalysis?.productIdentity};
   updateMemory({project,task,job,decision,memory:observed,seen,trace});
@@ -245,6 +256,18 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
     trace('planning_json_retry_succeeded',{operation:result.decision.operation});
    }
    decision=result.decision;
+   choice=result.parsed.choice;
+   const pick=job.confirmedChoice;
+   if(pick?.revisionId&&['generate','revise','confirm'].includes(decision.operation)){
+    Object.assign(decision,{taskId:pick.taskId,relation:'continue',sourceJobId:pick.sourceJobId,sourceRevisionId:pick.revisionId});
+   }
+   if(pick?.kind==='product'&&pick.assetId&&decision.stage==='execute'){
+    const styles=decision.materialRoles?.styleIds;
+    decision.materialRoles={productIds:[pick.assetId],styleIds:Array.isArray(styles)?styles.filter(id=>id!==pick.assetId):[]};
+    result.parsed.decision.materialRoles=decision.materialRoles;
+    planMessage.content=JSON.stringify(result.parsed);
+   }
+   bindDesignInputs(project,job,decision,trace);
    memory=result.parsed.memory;seen=planMessage.seen;
    const canvasIds=canvasBindings(contextSnapshot,result.parsed);
    if(!canvasIds)return '找不到这次引用的画布作品，请用 @ 重新指定图片。';
@@ -254,8 +277,11 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
    }
    if(decision.pendingActionId){
     const resolved=resolvePendingAction(project,decision.pendingActionId);
+    if(pick?.pendingActionId===decision.pendingActionId&&resolved.action?.direction_options?.includes(pick.label)&&resolved.action.status==='pending'){
+     resolved.action.direction_content=pick.label;resolved.action.direction_options=[];
+    }
     const invalid=validatePendingAction(project,resolved.task,resolved.action);
-    if(invalid==='direction_unresolved')return `请先选定要重做的方向：${resolved.action.direction_options.join('，')}。本轮没有生成图片。`;
+    if(invalid==='direction_unresolved'){const question=offer(project,job,'选择重做方向',resolved.action.direction_options.map(label=>({label})));job.choice.pendingActionId=decision.pendingActionId;return question}
     if(invalid)return '上一轮待执行提议已失效或已经处理，本轮没有生成图片。请重新说明要修改哪张作品。';
     if(decision.operation!=='edit'||decision.taskId!==resolved.task.id||decision.sourceRevisionId!==resolved.action.source_revision_id||decision.sourceJobId!==resolved.action.source_job_id)return '待执行提议与本轮操作或来源不一致，本轮没有生成图片。';
     pendingExecution=resolved;
@@ -263,10 +289,12 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
    if(['generate','edit','confirm'].includes(decision.operation)){
     const target=resolveCreativeTask(project,{selection:job.selection,taskId:decision.taskId,relation:'continue'}).task;
     const ambiguity=clarifyPlanReference(target,job.text);
-    if(ambiguity){trace('plan_reference_ambiguous',{taskId:target.id,sourceRevisionId:decision.sourceRevisionId||null,reason:ambiguity.reason});return ambiguity.question;}
+    if(ambiguity&&!job.confirmedChoice){trace('plan_reference_ambiguous',{taskId:target.id,sourceRevisionId:decision.sourceRevisionId||null,reason:ambiguity.reason});const directions=directionOptions(target).filter(o=>ambiguity.question.includes('「'+o.label+'」'));
+     const answer=offer(project,job,ambiguity.question,directions.length>=2?directions:revisionOptions(target),'revision');
+     job.choice.question='想用哪一版？';return answer;}
    }
    const sourceReference=resolveSnapshotReference(contextSnapshot,decision);
-   if(!sourceReference.ok){decision={...decision,stage:'clarify',operation:'read',blockingQuestion:'我找不到你指的那一轮方案。请指出对应消息或重新发来方案。',reason:sourceReference.reason};}
+   if(!sourceReference.ok){choice={options:revisionOptions(project.creativeTasks?.find(t=>t.id===decision.taskId)),kind:'revision'};decision={...decision,stage:'clarify',operation:'read',allowedEffects:['read'],blockingQuestion:'我找不到你指的那一轮方案。请指出对应消息或重新发来方案。',reason:sourceReference.reason};}
    trace('context_reference',{sourceJobId:decision.sourceJobId||null,found:!!sourceReference.turn,relatedTaskId:decision.taskId||null});
    if(['continue','revise'].includes(decision.relation)&&decision.stage!=='clarify'){
     const resolved=resolveCreativeTask(project,{selection:job.selection,taskId:decision.taskId,relation:decision.relation});
@@ -274,12 +302,12 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
     if(resolved.task?.productIds?.length&&Array.isArray(incoming)&&incoming.some(id=>
       job.selection.includes(id)&&project.uploads.some(u=>u.id===id)&&!resolved.task.productIds.includes(id))){
      const quote=typeof memory?.sameProductQuote==='string'?memory.sameProductQuote.trim():'';
-     if(!quote||!job.text.includes(quote))return '这次上传的是新商品，还是同一件商品的另一个角度？请确认后再继续。';
+     if(pick?.label!=='同一商品的另一个角度'&&(!quote||!job.text.includes(quote)))return offer(project,job,'这张图是什么用途？',[{label:'换一个新商品'},{label:'同一商品的另一个角度'},{label:'只参考风格'}]);
      job.previousProductIds=[...resolved.task.productIds];
     }
     trace('task_relation',{relation:decision.relation,taskId:resolved.task?.id||null,source:resolved.reason,candidates:routingContext.taskCandidates});
     if(!resolved.task&&!job.plan&&!sourceReference.turn){decision={...decision,stage:'clarify',operation:'none',allowedEffects:['read'],blockingQuestion:'你想继续哪个创作任务或哪张作品？请用 @ 引用对应的画布作品。',reason:`无法唯一关联创作任务：${resolved.reason}`};}
-    else if(resolved.task){job.creativeTaskId=resolved.task.id;job.taskContext=taskSnapshot(resolved.task);const inherited=inheritTaskSelection(project,job,resolved.task);job.selection=[...new Set([...inherited.selection,...(resolved.task.productIds||[])])];trace('task_context_bound',{taskId:resolved.task.id,source:resolved.reason,selectionSource:inherited.source,selectedIds:job.selection,revisionVersion:job.taskContext.latestRevision?.version||null,confirmedRevisionId:job.taskContext.confirmedRevisionId});}
+    else if(resolved.task){job.creativeTaskId=resolved.task.id;job.taskContext=taskSnapshot(resolved.task);const inherited=inheritTaskSelection(project,job,resolved.task);job.selection=[...new Set([...(job.reuseProductOnly?job.selection:inherited.selection),...(resolved.task.productIds||[])])];trace('task_context_bound',{taskId:resolved.task.id,source:resolved.reason,selectionSource:inherited.source,selectedIds:job.selection,revisionVersion:job.taskContext.latestRevision?.version||null,confirmedRevisionId:job.taskContext.confirmedRevisionId});}
    }
    if(decision.stage==='execute')bindSourceUploads(project,job,decision,null,trace);
    if(decision.stage==='execute'){
@@ -310,7 +338,7 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
        decision={...reconsidered,taskId:boundTask.id};plan={version:1,revisionOf:null,createdAt:new Date().toISOString(),mode:'conversation',items:[]};trace('operation_reconsidered',{reason:'edit_target_missing',taskId:boundTask.id,operation:decision.operation});
       }else{trace('operation_reconsidered',{reason:'edit_target_missing',taskId:boundTask.id,operation:reconsidered.operation,result:'clarify'});return '当前只有已保存的方案，没有可编辑的画布作品。你是想修改方案，还是现在生成新图？方案状态未改变。'}
      }catch(retryError){trace('operation_reconsidered',{reason:'edit_target_missing',taskId:boundTask.id,result:'invalid',error:retryError.message});return '当前只有已保存的方案，没有可编辑的画布作品。请说明是修改方案，还是现在生成新图；方案状态未改变。'}
-    }else{job.taskType='edit';job.needsInput='target_asset';job.technicalStatus='pending';audit('target_ambiguous',{taskType:'edit',selectedIds:job.selection||[],availableAssetIds:project.assets.map(a=>a.id)});persist();return error.message}
+    }else{job.taskType='edit';job.needsInput='target_asset';job.technicalStatus='pending';audit('target_ambiguous',{taskType:'edit',selectedIds:job.selection||[],availableAssetIds:project.assets.map(a=>a.id)});persist();return offer(project,job,error.message,project.assets.slice(-4).map((a,i)=>({assetId:a.id,label:(i+1)+' · '+a.title})),'target')}
    }
    else throw error;
    }
@@ -332,6 +360,10 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
  if(decision.stage==='clarify'){
   job.routingDecision=decision;job.plan={version:1,revisionOf:null,createdAt:new Date().toISOString(),mode:'conversation',items:[]};
   job.taskType='conversation';job.technicalStatus='not_applicable';job.clarificationQuestion=decision.blockingQuestion;
+  const options=Array.isArray(choice?.options)?choice.options:[];
+  if(!options.length&&choice?.kind==='target')options.push(...project.assets.slice(-4).map(a=>({assetId:a.id,label:a.title})));
+  offer(project,job,decision.blockingQuestion,options,choice?.kind);
+  if(choice?.kind==='revision'&&job.choice.options.length)job.choice.question='要沿用哪一版？';
   trace('clarification_delivered',{source:'planning',question:decision.blockingQuestion});persist();
   return decision.blockingQuestion;
  }
@@ -341,11 +373,11 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
  decision=authorizeTaskDecision(decision);
  if(decision.authorizationSource==='denied_by_code_contract')return '本轮意图或执行权限不明确，请说明是查询、修改方案、确认方案，还是生成图片；当前没有修改任务或调用图像工具。';
  if(decision.operation==='draft'&&creativeTask)return '已找到现有创作任务；如要改动已有方案，请说明要修改的内容。本轮没有创建新方案。';
- if(creativeTask&&decision.operation==='generate'){
+ if(creativeTask&&decision.operation==='generate'&&!job.reuseProductOnly){
   const source=resolveExecutionRevision(creativeTask,{sourceRevisionId:decision.sourceRevisionId||plan?.sourceRevisionId,sourceJobId:decision.sourceJobId});
   if(!source.revision&&source.reason!=='no_design_revision'){
    trace('execution_revision_rejected',{taskId:creativeTask.id,sourceRevisionId:decision.sourceRevisionId||plan?.sourceRevisionId||null,reason:source.reason});
-   return '当前有多个方案版本，无法确定本轮要按哪一版生成。请指定已确认版本或最新修改版；本轮没有调用生图。';
+   return offer(project,job,'有多个方案版本，要用哪一版？',revisionOptions(creativeTask),'revision');
   }
   if(source.revision){job.executionRevision=structuredClone(source.revision);job.executionRevisionId=source.revision.id;plan.sourceRevisionId=source.revision.id;trace('execution_revision_bound',{taskId:creativeTask.id,revisionId:source.revision.id,version:source.revision.version,status:source.revision.status,source:source.reason});}
  }
@@ -365,24 +397,35 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
  const canvasStart=nextCanvasSlot(project);
  for(const [index,item] of plan.items.entries())item.canvasSlot ??=canvasStart+index;
  const dependsOnPriorImage=/(上一张|前一张|前一幅|前一版|上一幅|刚生成的图|先生成.{0,8}再)/;
+ const explicit=plan.items.every(i=>Array.isArray(i.dependsOn))&&plan.items.some(i=>i.dependsOn.length);
  const independent=plan.mode==='generate'&&!dependsOnPriorImage.test(job.text)&&plan.items.every(item=>!item.targetAssetId&&!dependsOnPriorImage.test([item.purpose,item.sellingPoint,item.visualDirection,item.newComposition,item.newScene,item.newCamera].join(' '))&&item.referenceIds.every(id=>project.uploads.some(upload=>upload.id===id)||project.assets.some(asset=>asset.id===id)));
  const configuredConcurrency=Number(env.FORMA_IMAGE_CONCURRENCY);
  const maxConcurrency=Number.isInteger(configuredConcurrency)&&configuredConcurrency>=1?Math.min(IMAGE_CONCURRENCY,configuredConcurrency):IMAGE_CONCURRENCY;
  const pending=plan.items.filter(item=>item.status!=='completed'&&(!job.retryItemId||item.id===job.retryItemId));
- const concurrency=independent?Math.min(maxConcurrency,pending.length):1;
+ const concurrency=independent||explicit?Math.min(maxConcurrency,pending.length):1;
  trace('execution_schedule',{concurrency,independent,planned:plan.items.length});
  const imageReserved=new Set();
  const runItem=async item=>{
-  check();item.status='running';item.startedAt=new Date().toISOString();audit('plan_item_running',{planItemId:item.id,targetAssetId:item.targetAssetId,referenceIds:item.referenceIds});persist();emit('plan_item',`正在制作 ${item.order}/${plan.items.length}：${item.purpose}`,{itemId:item.id,status:'running'});
+  check();
+  const linked=(item.dependsOn||[]).map(n=>plan.items[n-1].assetId);
+  if(linked.length){
+   item.referenceIds=[...new Set([...item.referenceIds,...linked])];
+   item.referenceUses=[...(item.referenceUses||[]).filter(r=>!linked.includes(r.id)),...linked.map((id,k)=>({id,use:'本轮第 '+item.dependsOn[k]+' 张成图，按要求延续'}))];
+   validateImageInputs([item]);
+  }
+  item.status='running';item.startedAt=new Date().toISOString();audit('plan_item_running',{planItemId:item.id,targetAssetId:item.targetAssetId,referenceIds:item.referenceIds});persist();emit('plan_item',`正在制作 ${item.order}/${plan.items.length}：${item.purpose}`,{itemId:item.id,status:'running'});
   const style=plan.designMode==='style_extension'&&plan.styleAnalysis?`\n风格分析（只迁移抽象特征）：${JSON.stringify(plan.styleAnalysis)}`:'';
   const child={...job,originalText:item.aspectRatio?`最终画幅 ${item.aspectRatio}`:job.text,text:`用户原始需求：${job.text}\n本张作品用途：${item.purpose}\n核心卖点：${item.sellingPoint||'按真实产品信息呈现'}\n设计意图：${item.designIntent||'按本张用途决定信息层级'}\n文字方向：${item.copyDirection||'根据本张用途与已知事实判断是否需要文字'}\n整套交付规格：${JSON.stringify(plan.deliverySpec||{})}\n视觉方向：${item.visualDirection}${style}\n本张调整范围：${executionDirection(plan,item)}\n${item.aspectRatio?`最终画幅比例：${item.aspectRatio}。` : ''}请只处理这一张图片，保留用户明确指定的画面和文字要求。`,selection:[...(item.targetAssetId?[item.targetAssetId]:[]),...(item.referenceIds.length?item.referenceIds:job.selection)],planItem:{id:item.id,order:item.order,referenceUses:item.referenceUses,referenceIds:item.referenceIds,purpose:item.purpose,sellingPoint:item.sellingPoint,designIntent:item.designIntent,copyDirection:item.copyDirection,visualDirection:item.visualDirection,newComposition:item.newComposition,newScene:item.newScene,newCamera:item.newCamera,styleAnalysis:plan.styleAnalysis,designMode:plan.designMode,styleExtension:plan.designMode==='style_extension',targetAssetId:item.targetAssetId},canvasSlot:item.canvasSlot,batchId:plan.batchId,usage:job.usage};
   child.taskContext=shared.task;
+  child.requiredReferences=plan.mode==='generate'?item.referenceIds.filter(id=>creativeTask?.productIds?.includes(id)||decision.materialRoles?.styleIds?.includes(id)||item.referenceUses?.some(r=>r.id===id)):[];
   const itemEmit=(type,text,detail={})=>{if(type==='generating')imageReserved.add(item.id);emit(type,text,{...detail,planItemId:item.id})};
   try{
    validateImageExecutionContext(project,child,item,dataDir);
    const executionSnapshot=shared.snapshot;
    trace('execution_context_ready',{snapshotId:executionSnapshot.jobId,planItemId:item.id,selectedIds:child.selection,explicitIds:executionSnapshot.current.selectedIds,referenceIds:item.referenceIds,targetAssetId:item.targetAssetId||null,sourceRevisionId:job.executionRevisionId||null});
-   await runAgent({project,catalog,job:child,contextSnapshot:executionSnapshot,env,budget,dataDir,emit:itemEmit,persist,fetcher,signal,audit,trace});check();
+   const inputs=linked.length?materialCatalog({...project,assets:project.assets.filter(a=>linked.includes(a.id)||catalog.assets.some(old=>old.id===a.id))}):catalog;
+   await runAgent({project,catalog:inputs,stageAsset:(asset,size)=>{item.pendingFile={asset,size};persist()},job:child,contextSnapshot:executionSnapshot,env,budget,dataDir,emit:itemEmit,persist,fetcher,signal,audit,trace});check();
+   delete item.pendingFile;
    const asset=project.assets.find(a=>a.source?.jobId===job.id&&a.source?.planItemId===item.id&&(!item.targetAssetId||a.source?.parentAssetId===item.targetAssetId));
    if(!asset||!imageExists(dataDir,asset.versions.at(-1)?.image))throw Error('本张未交付可读取的图片文件');
    item.assetId=asset.id;item.status='completed';item.completedAt=new Date().toISOString();item.technicalCheck='file_present';item.quality='not_evaluated';item.qualityFlags=exactDuplicateFlags(project,item,asset,dataDir);trace('file_check',{planItemId:item.id,assetId:asset.id,image:asset.versions.at(-1)?.image,result:'file_present',qualityFlags:item.qualityFlags});
@@ -404,6 +447,11 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
    const required=5+imageReserveFen(env);
    const capacity=required+imageReserveFen(env)*[...active].filter(running=>!imageReserved.has(running.itemId)).length;
    if(budget.snapshot().remainingFen<capacity){note='当前总额度不足，剩余计划已保留。';stopped=true;break}
+   const ready=pending.findIndex((i,k)=>k>=next&&(i.dependsOn||[]).every(n=>{
+    const dep=plan.items[n-1];return dep?.status==='completed'&&project.assets.some(a=>a.id===dep.assetId);
+   }));
+   if(ready<0){if(!active.size)note='请先完成所依赖的图片。';break}
+   [pending[next],pending[ready]]=[pending[ready],pending[next]];
    const item=pending[next++];attempts++;
    const running=runItem(item).then(result=>({running,item,result}),error=>({running,item,error}));running.itemId=item.id;
    active.add(running);

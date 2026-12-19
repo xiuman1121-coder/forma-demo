@@ -12,14 +12,14 @@ const otherFixture=readFileSync(path.join(base,'dist/assets/b.png')).toString('b
 const reply=message=>({ok:true,json:async()=>({choices:[{message}],usage:{total_tokens:10}})});
 let nextPort=4400;
 
-async function scenario({count,requestedCount=count,failAt,transportFailAt,continueRemaining=false,retryOrder,reserveFen,foreignRef=false,preSpendFen=0,imageDelays=[],text,deliverySpec=null,concurrency}){
+async function scenario({dependencies,count,requestedCount=count,failAt,transportFailAt,continueRemaining=false,retryOrder,reserveFen,foreignRef=false,preSpendFen=0,imageDelays=[],text,deliverySpec=null,concurrency}){
  const dir=mkdtempSync(path.join(os.tmpdir(),'forma-plan-'));
  if(preSpendFen)writeFileSync(path.join(dir,'budget.json'),JSON.stringify([{id:'old',jobId:'old',fen:preSpendFen,status:'estimated'}]));
  let imageCalls=0,imageInFlight=0,maxImageInFlight=0,foreignId=null;const requests=[];
  const fetcher=async(url,opt)=>{
   const body=JSON.parse(opt.body);requests.push({url,body});
   if(url.includes('bigmodel')){
-   if(!body.tools)return reply({content:JSON.stringify({mode:'images',deliverySpec,items:Array.from({length:count},(_,index)=>({purpose:`第 ${index+1} 张 · ${['主图','卖点','功能','场景'][index%4]}`,sellingPoint:`卖点 ${index+1}`,designIntent:`向买家解释第 ${index+1} 张的用途`,copyDirection:index?'根据可见特征设计短文案':'完整展示商品，可无字',visualDirection:'干净的电商摄影',referenceIds:foreignId?[foreignId]:[]}))})});
+   if(!body.tools)return reply({content:JSON.stringify({mode:'images',deliverySpec,items:Array.from({length:count},(_,index)=>({dependsOn:dependencies?.[index],purpose:`第 ${index+1} 张 · ${['主图','卖点','功能','场景'][index%4]}`,sellingPoint:`卖点 ${index+1}`,designIntent:`向买家解释第 ${index+1} 张的用途`,copyDirection:index?'根据可见特征设计短文案':'完整展示商品，可无字',visualDirection:'干净的电商摄影',referenceIds:foreignId?[foreignId]:[]}))})});
    const toolMessages=body.messages.filter(m=>m.role==='tool');
    if(toolMessages.length)return reply({content:'这一张已完成。'});
    const context=JSON.parse(body.messages.findLast(m=>m.role==='user').content[0].text.split('\n用户需求：')[0]);
@@ -202,4 +202,13 @@ test('五张作品分批执行期间共用开工时的上下文，不将刚生�
   assert.equal(input.contextSnapshot.current.text,'请制作 5 张电商图片');
  }
  assert.equal(new Set(inputs.map(input=>input.planItem.id)).size,5);
+});
+
+test('同批依赖成图的任务等待真实文件，独立项可先执行',async()=>{
+ const {state,maxImageInFlight,requests}=await scenario({count:3,dependencies:[[],[1],[]],imageDelays:[40,10,10]});
+ const job=state.project.jobs.at(-1);
+ assert.equal(job.status,'completed');
+ assert.equal(maxImageInFlight,2);
+ assert.ok(job.plan.items[1].referenceIds.includes(job.plan.items[0].assetId));
+ assert.equal(requests.filter(r=>r.url.includes('volces')).at(-1).body.image.length,2);
 });
