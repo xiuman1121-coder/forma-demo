@@ -1,3 +1,4 @@
+import {providerFetch,diagnostics} from './network.mjs';
 import {repairCandidate,repairable} from './repair.mjs';
 import {windowUsage} from './context-budget.mjs';
 import {versionAsset} from './core.mjs';
@@ -17,7 +18,8 @@ export function readReview(content,orders){
 
 export function reviewer({dataDir,env,budget,fetcher,preview=thumbnail}){
  let queue=Promise.resolve();
- return function enqueue(project,job,save){
+ return function enqueue(project,job,save,trace=()=>{}){
+  const request=providerFetch(fetcher,trace,'review');
   if(job.cancelled||!env.ZHIPU_API_KEY||env.FORMA_VISUAL_REVIEW==='0')return;
   const items=job.plan?.items?.filter(i=>i.status==='completed'&&project.assets.some(a=>a.id===i.assetId&&a.source?.jobId===job.id))||[];
   if(!items.length)return;
@@ -47,12 +49,15 @@ export function reviewer({dataDir,env,budget,fetcher,preview=thumbnail}){
    }
    content.push({type:'text',text:JSON.stringify({需求:job.text.slice(0,6000),tasks})});
    const model='glm-5.3-flash',start=Date.now(),reservation=budget.reserve(job.id,5);
-   let data;
+   let data,unsent;
    try{
-    const response=await fetcher('https://open.bigmodel.cn/api/paas/v4/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+env.ZHIPU_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({model,messages:[{role:'user',content}],max_tokens:1600,thinking:{type:'disabled'},response_format:{type:'json_object'}}),signal:AbortSignal.timeout(45000)});
+    const response=await request('https://open.bigmodel.cn/api/paas/v4/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+env.ZHIPU_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({model,messages:[{role:'user',content}],max_tokens:1600,thinking:{type:'disabled'},response_format:{type:'json_object'}}),signal:AbortSignal.timeout(45000)});
     if(!response.ok)throw Error('质检请求失败');
     data=await response.json();
-   }finally{budget.finish(reservation,data?'estimated':'uncertain')}
+   }catch(error){
+    unsent=error.unsent;
+    throw error;
+   }finally{budget.finish(reservation,unsent?'released':data?'estimated':'uncertain')}
    job.usage.push({model,...data.usage,...windowUsage(data.usage,env),phase:'review',elapsedMs:Date.now()-start});
    const results=readReview(data.choices[0].message.content,group.map(i=>i.order));
    if(candidate)return results[0].length===0&&JSON.parse(data.choices[0].message.content).results[0].improved===true;
@@ -71,7 +76,7 @@ export function reviewer({dataDir,env,budget,fetcher,preview=thumbnail}){
    if(!current())return;
    const refs=[item.targetAssetId,...productIds.filter(id=>item.referenceIds?.includes(id))].filter(Boolean).map(id=>urls.get(id));
    try{
-    const candidate=await repairCandidate({dataDir,env,budget,fetcher,job,item,original,refs,current,save});
+    const candidate=await repairCandidate({dataDir,env,budget,fetcher:request,job,item,original,refs,current,save});
     urls.set(candidate,candidate);
     item.repair.candidate=candidate;
     const better=current()&&await batch([item],candidate);
@@ -82,13 +87,19 @@ export function reviewer({dataDir,env,budget,fetcher,preview=thumbnail}){
      item.repair.previousIssues=item.review.issues;
      item.review={status:'ok',issues:[]};
     }else item.repair.status='kept';
-   }catch{item.repair={...item.repair,status:'failed'}}
+   }catch(error){
+    trace('repair_failed',{order:item.order,details:diagnostics(error)});
+    item.repair={...item.repair,status:'failed'};
+   }
    save();
   }
   queue=queue.then(async()=>{
    for(let n=0;n<items.length;n+=5){
     const group=items.slice(n,n+5);
-    try{await batch(group)}catch{for(const i of group)i.review={status:'unavailable'}}
+    try{await batch(group)}catch(error){
+     trace('review_failed',{orders:group.map(i=>i.order),details:diagnostics(error)});
+     for(const i of group)i.review={status:'unavailable'};
+    }
     save();
     for(const item of group)await repair(item);
     job.qualityStatus=items.some(i=>i.review.status==='warning'||i.qualityFlags?.length)?'review_required':items.every(i=>i.review.status==='ok')?'screened':'not_evaluated';

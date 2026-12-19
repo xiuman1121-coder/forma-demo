@@ -129,7 +129,7 @@ export async function runAgent({project,job,stageAsset=()=>{},catalog=materialCa
   const reservation=budget.reserve(job.id,5);
   let response;
   try{response=await request();check();budget.finish(reservation,response.ok?'estimated':'uncertain')}
-  catch(error){budget.finish(reservation,'uncertain');throw error}
+  catch(error){budget.finish(reservation,error.unsent?'released':'uncertain');throw error}
   check();
   if(!response.ok){
    const failure=await response.json().catch(()=>({})),code=String(failure.error?.code||'');
@@ -235,7 +235,7 @@ export async function runAgent({project,job,stageAsset=()=>{},catalog=materialCa
       const payload={model:IMAGE_MODEL,prompt:args.prompt,size:imageSize,response_format:'b64_json',stream:false,watermark:false};if(inputRefs.length)payload.image=inputRefs;
       let resp;const requestStartedAt=Date.now();
       try{resp=await fetcher('https://ark.cn-beijing.volces.com/api/v3/images/generations',{method:'POST',headers:{Authorization:`Bearer ${env.ARK_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:requestSignal(180000)})}
-      catch(error){trace('seedream_transport_failure',{planItemId:job.planItem?.id||null,elapsedMs:Date.now()-requestStartedAt,details:transportFailureDetails(error,[env.ARK_API_KEY,env.ZHIPU_API_KEY])});throw error}
+      catch(error){trace('seedream_transport_failure',{planItemId:job.planItem?.id||null,elapsedMs:Date.now()-requestStartedAt,details:transportFailureDetails(error.cause?.message==='fetch failed'?error.cause:error,[env.ARK_API_KEY,env.ZHIPU_API_KEY])});throw error}
       check();
       if(!resp.ok){const detail=await resp.json().catch(()=>({}));trace('seedream_result',{elapsedMs:Date.now()-requestStartedAt,planItemId:job.planItem?.id||null,status:resp.status,ok:false,error:detail.error||null});const raw=String(detail.error?.message||detail.error?.code||'');const reason=raw.includes('Safe Experience Mode')?'当前模型被火山「安心体验」用量上限暂停。请先检查该模型的免费额度；应用不会替你关闭费用保护。':raw.replaceAll(env.ARK_API_KEY,'[已隐藏]').slice(0,400);budget.finish(reservation,'uncertain');throw Error(`生图服务返回 HTTP ${resp.status}：${reason}。为保守控费，预留金额暂不退回；请核对供应商账单，不自动重试。`)}
       const data=await resp.json(),img=data.data?.[0];if(!img?.b64_json)throw Error('生图未返回图片数据，费用状态待核对。');
@@ -253,7 +253,7 @@ export async function runAgent({project,job,stageAsset=()=>{},catalog=materialCa
       const later=job.batchId?project.assets.findIndex(other=>other.source?.batchId===job.batchId&&other.source?.planOrder>job.planItem?.order):-1;
       if(later<0)project.assets.push(asset);else project.assets.splice(later,0,asset);
       budget.finish(reservation,'estimated');output={asset_id:asset.id,image,reservedFen:priceFen,priceKind:'list_price_estimate',note:'已生成，预留额按公开刊例价估算，实际费用和赠送额度以供应商账单为准；视觉质量未自动验收。'};audit('image_saved',{planItemId:job.planItem?.id||null,tool:name,assetId:output.asset_id,sourceAssetId:target?.id||null,version:asset.versions.length,image});
-     }catch(error){trace('seedream_failure',{planItemId:job.planItem?.id||null,error:error.message});budget.finish(reservation,'uncertain');throw error}
+     }catch(error){trace('seedream_failure',{planItemId:job.planItem?.id||null,error:error.message});budget.finish(reservation,error.unsent?'released':'uncertain');throw error}
     }else throw Error('不支持的工具');
     persist();audit('tool_succeeded',{planItemId:job.planItem?.id||null,tool:name,result:output});emit('result','操作已完成',{tool:name,result:output});
    }catch(error){check();audit('tool_failed',{planItemId:job.planItem?.id||null,tool:name,error:String(error.message||'').replaceAll(env.ARK_API_KEY||'__NO_KEY__','[已隐藏]').replaceAll(env.ZHIPU_API_KEY||'__NO_KEY__','[已隐藏]').slice(0,400)});if(name==='create_image'||name==='edit_image'){if(error.code==='IMAGE_PROMPT_INVALID'&&!imagePromptCorrected){imagePromptCorrected=true;output={error:error.message};messages.push({role:'tool',tool_call_id:call.id,content:JSON.stringify(output)},{role:'user',content:`请修正刚才的 ${name} 参数：${error.message}。保持用户原本的画面要求，只修正参数，本轮尚未调用生图服务。修改已有作品且保留原图文字时，使用 text_mode=preserve；需要重新绘制文字时，使用 model_render 并逐条填写 text_content。`});emit('planning','生图指令不完整，正在要求重新填写');break}emit('error',error.message,{tool:name});persist();throw error}output={error:error.message};emit('error',error.message,{tool:name});persist()}

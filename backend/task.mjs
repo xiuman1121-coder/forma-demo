@@ -212,7 +212,7 @@ async function requestPlan({project,job,env,budget,dataDir,fetcher,emit,signal,r
  for(let attempt=1;attempt<=2;attempt++){
   const reservation=budget.reserve(job.id,5);
   try{response=await request();budget.finish(reservation,response.ok?'estimated':'uncertain');break}
-  catch(error){budget.finish(reservation,'uncertain');if(signal?.aborted)throw error;const timedOut=error?.name==='TimeoutError'||error?.name==='AbortError';trace('planning_request_failed',{attempt,timedOut,error:String(error?.message||error).slice(0,200)});if(!timedOut||attempt===2)throw Error(timedOut?'规划服务连续超时，本轮没有调用生图。请稍后重试。':error.message);emit('planning','规划服务响应超时，正在重试一次')}
+  catch(error){budget.finish(reservation,error.unsent?'released':'uncertain');if(signal?.aborted)throw error;const timedOut=error?.name==='TimeoutError'||error?.name==='AbortError';trace('planning_request_failed',{attempt,timedOut,error:String(error?.message||error).slice(0,200)});if(!timedOut||attempt===2)throw Error(timedOut?'规划服务连续超时，本轮没有调用生图。请稍后重试。':error.message);emit('planning','规划服务响应超时，正在重试一次')}
  }
  if(!response.ok){const error=await response.json().catch(()=>({}));trace('planning_provider_error',{model:payload.model,status:response.status,error});if(isOverflow(error.error))throw Error('本轮内容超过模型窗口，请减少参考资料后再试。');throw Error(`规划服务请求失败（HTTP ${response.status}）`)}
  let data;
@@ -472,6 +472,7 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
   const summary=deliverySummary(plan,made.length?made:plan.items);
   return summary+(note||'');
  }
+ if(!delivered&&/生图服务|智谱服务/.test(note))return note;
  if(!delivered)return `这次还没有图片放到画布。${note||''}你可以稍后继续。`;
  return `${delivered} 张图片已放到画布。${note||''}还有 ${planned-delivered} 张未完成，可以稍后继续。`;
 }
