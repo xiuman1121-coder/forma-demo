@@ -52,7 +52,7 @@ test('接受提议后只重做一次，状态及原作品在磁盘上保留',asy
   };
   const persist=()=>writeJSON(path.join(dir,'project.json'),project);
   const answer=await runTask({project,job,env:{ZHIPU_API_KEY:'mock',ARK_API_KEY:'mock'},budget,dataDir:dir,fetcher,emit:()=>{},persist});
-  assert.match(answer,/图片已放到画布/);assert.equal(imageCalls,1);assert.equal(project.assets.length,2);assert.equal(project.assets[0].id,asset.id);
+  assert.match(answer,/(?:做了|另存了) 1 张/);assert.equal(imageCalls,1);assert.equal(project.assets.length,2);assert.equal(project.assets[0].id,asset.id);
   assert.equal(action.status,'completed');assert.equal(action.execution_job_id,job.id);assert.equal(readJSON(path.join(dir,'project.json'),{}).creativeTasks[0].pendingActions[0].status,'completed');
   assert.equal(transitionPendingAction(action,'executing','another-job'),false);assert.equal(validatePendingAction(project,task,action),'pending_action_not_available');
   const duplicate={id:'duplicate-job',requestId:'request-two',text:'ok',selection:[],explicitSelection:[],status:'running',usage:[],events:[]};project.jobs.push(duplicate);project.messages.push({role:'user',text:'ok',jobId:duplicate.id});

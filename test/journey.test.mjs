@@ -38,7 +38,7 @@ test('用户旅程：附件去重与传递、同项目返回、单击取消、�
   const exported=await api('export',{id:asset.id,data:'data:image/png;base64,'+fixture});assert.equal(exported.status,200);const file=await fetch('http://127.0.0.1:4187'+exported.data.url);assert.match(file.headers.get('content-disposition'),/attachment/);assert.equal(Buffer.from(await file.arrayBuffer()).toString('base64'),fixture);
   mode='partial';await api('run',{text:'生成图片后限流案例',selection,requestId:'partial'});
   for(let i=0;i<50;i++){x=(await api('state')).data;if(x.project.jobs.at(-1).status!=='running')break;await new Promise(r=>setTimeout(r,10))}
-  assert.equal(x.project.jobs.at(-1).status,'completed');assert.equal(imageCalls,2);assert.equal(x.project.assets.length,2);assert.match(x.project.messages.at(-1).text,/图片已放到画布/);assert.ok(x.budget.usedFen>0);
+  assert.equal(x.project.jobs.at(-1).status,'completed');assert.equal(imageCalls,2);assert.equal(x.project.assets.length,2);assert.match(x.project.messages.at(-1).text,/(?:做了|另存了) 1 张/);assert.ok(x.budget.usedFen>0);
   assert.equal((await api('run',{text:'坏素材',selection:['missing'],requestId:'bad'})).status,400);
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));rmSync(dir,{recursive:true,force:true})}
 });

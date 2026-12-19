@@ -77,6 +77,6 @@ test('明确方向 D 的来源虽超出近期对话，仍可按保存的修订�
    return response(body.messages.some(message=>message.role==='tool')?{content:'图片已保存。'}:{tool_calls:[{id:'create-d',function:{name:'create_image',arguments:JSON.stringify({prompt:'正俯拍洗护桌面',title:'方向 D',reference_ids:[],text_mode:'none',text_content:[]})}}]});
   };
   const answer=await runTask({project,job,env:{ZHIPU_API_KEY:'mock',ARK_API_KEY:'mock'},budget:new Budget(path.join(dir,'budget.json'),1000),dataDir:dir,fetcher,emit:()=>{},persist:()=>{}});
-  assert.match(answer,/图片已放到画布/);assert.equal(imageCalls,1);assert.equal(project.assets.length,1);assert.equal(job.executionRevisionId,'revision-v2');
+  assert.match(answer,/(?:做了|另存了) 1 张/);assert.equal(imageCalls,1);assert.equal(project.assets.length,1);assert.equal(job.executionRevisionId,'revision-v2');
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
