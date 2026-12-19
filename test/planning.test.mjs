@@ -188,3 +188,18 @@ test('只重试指定的失败卡片，同一计划的其余未制作图片不�
  assert.equal(retry.plan.items[0].assetId,first.plan.items[0].assetId);
  assert.equal(state.project.assets[1].x,510);
 });
+
+test('五张作品分批执行期间共用开工时的上下文，不将刚生成的兄弟作品引入后续输入',async()=>{
+ const {requests,state}=await scenario({count:5,concurrency:2});
+ const inputs=requests.filter(r=>r.body.tools&&!r.body.messages.some(m=>m.role==='tool')).map(r=>
+  JSON.parse(r.body.messages.findLast(m=>m.role==='user').content[0].text.split('\n用户需求：')[0]));
+ assert.equal(inputs.length,5);
+ assert.equal(state.project.assets.length,5);
+ for(const input of inputs){
+  assert.deepEqual(input.assets,[]);
+  assert.deepEqual(input.contextSnapshot,inputs[0].contextSnapshot);
+  assert.deepEqual(input.taskContext,inputs[0].taskContext);
+  assert.equal(input.contextSnapshot.current.text,'请制作 5 张电商图片');
+ }
+ assert.equal(new Set(inputs.map(input=>input.planItem.id)).size,5);
+});

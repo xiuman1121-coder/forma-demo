@@ -1,3 +1,4 @@
+import {materialCatalog,withSources,IMAGE_INPUT_LIMIT} from './run-context.mjs';
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -44,7 +45,7 @@ export function validateImageTextArgs(args,{allowPreserve=false}={}){
  });
  return {mode:'model_render',content};
 }
-const safeArgs=(name,args)=>({tool:name,assetId:typeof args?.asset_id==='string'?args.asset_id:null,referenceIds:Array.isArray(args?.reference_ids)?args.reference_ids.filter(id=>typeof id==='string').slice(0,3):[],aspectRatio:args?.aspect_ratio||null,textMode:args?.text_mode||null,textCount:Array.isArray(args?.text_content)?args.text_content.length:0,versionIndex:Number.isInteger(args?.version_index)?args.version_index:null,promptLength:typeof args?.prompt==='string'?args.prompt.length:0,titleLength:typeof args?.title==='string'?args.title.length:0,textLength:typeof args?.text==='string'?args.text.length:0,summaryLength:typeof args?.summary==='string'?args.summary.length:0});
+const safeArgs=(name,args)=>({tool:name,assetId:typeof args?.asset_id==='string'?args.asset_id:null,referenceIds:Array.isArray(args?.reference_ids)?args.reference_ids.filter(id=>typeof id==='string').slice(0,IMAGE_INPUT_LIMIT):[],aspectRatio:args?.aspect_ratio||null,textMode:args?.text_mode||null,textCount:Array.isArray(args?.text_content)?args.text_content.length:0,versionIndex:Number.isInteger(args?.version_index)?args.version_index:null,promptLength:typeof args?.prompt==='string'?args.prompt.length:0,titleLength:typeof args?.title==='string'?args.title.length:0,textLength:typeof args?.text==='string'?args.text.length:0,summaryLength:typeof args?.summary==='string'?args.summary.length:0});
 const toolPromise=text=>/(?:将|准备|接下来|马上|即将|已经|已).{0,15}(?:调用|使用).{0,12}(?:create_image|edit_image|生图工具|图像工具)/i.test(String(text||''));
 export const cleanAssistantOutput=text=>String(text||'').replace(/<think>[\s\S]*?<\/think>/gi,'').replace(/<\/?think>/gi,'').trim();
 function analysisGap(text,request){
@@ -61,8 +62,8 @@ function analysisGap(text,request){
 }
 export const tools=[
  tool('save_brief','保存用户明确的产品需求与约束，不编造信息。',obj({summary:str})),
- tool('create_image','新建图片。prompt 是完整画面设计指令，不能只填素材 ID；title 必须是 1–120 字的作品名。reference_ids 只填要实际传入的本轮图片 ID，空数组表示不额外引用，不会自动补图。text_mode 必填；none 时 text_content 可省略或填空数组，model_render 时必须逐条填写准确文案与版式。aspect_ratio 填最终比例；用户明确要求比例时必须填该比例，否则可省略。不要编造未经证实的功效、价格或促销。每轮最多生成一张；付费，无自动重试。',obj({prompt:str,title:{type:'string',minLength:1,maxLength:120},reference_ids:{type:'array',items:str,maxItems:3},...imageTextFields},[...imageRequired,'title'])),
- tool('edit_image','重新生成已有作品并另存到画布，原作品保留。asset_id 是要修改的作品；它会自动作为原图输入，不要再放入 reference_ids。prompt 写清具体修改和保持的内容，不能填作品 ID。reference_ids 只填额外要引用的本轮图片 ID，空数组表示不额外引用。text_mode=preserve 表示保留原图已有设计文字，text_content 可省略或为空；none 表示本张无额外设计文字；model_render 表示重新绘制文字，必须逐条填写 text_content 的原句与版式。aspect_ratio 填最终比例；用户明确要求比例时必须填该比例，否则可省略。付费，每轮至多一次。',obj({asset_id:str,prompt:str,reference_ids:{type:'array',items:str,maxItems:3},...editImageTextFields},['asset_id',...imageRequired])),
+ tool('create_image','新建图片。prompt 是完整画面设计指令，不能只填素材 ID；title 必须是 1–120 字的作品名。reference_ids 只填要实际传入的本轮图片 ID，空数组表示不额外引用，不会自动补图。text_mode 必填；none 时 text_content 可省略或填空数组，model_render 时必须逐条填写准确文案与版式。aspect_ratio 填最终比例；用户明确要求比例时必须填该比例，否则可省略。不要编造未经证实的功效、价格或促销。每轮最多生成一张；付费，无自动重试。',obj({prompt:str,title:{type:'string',minLength:1,maxLength:120},reference_ids:{type:'array',items:str,maxItems:IMAGE_INPUT_LIMIT},...imageTextFields},[...imageRequired,'title'])),
+ tool('edit_image','重新生成已有作品并另存到画布，原作品保留。asset_id 是要修改的作品；它会自动作为原图输入，不要再放入 reference_ids。prompt 写清具体修改和保持的内容，不能填作品 ID。reference_ids 只填额外要引用的本轮图片 ID，空数组表示不额外引用。text_mode=preserve 表示保留原图已有设计文字，text_content 可省略或为空；none 表示本张无额外设计文字；model_render 表示重新绘制文字，必须逐条填写 text_content 的原句与版式。aspect_ratio 填最终比例；用户明确要求比例时必须填该比例，否则可省略。付费，每轮至多一次。',obj({asset_id:str,prompt:str,reference_ids:{type:'array',items:str,maxItems:IMAGE_INPUT_LIMIT},...editImageTextFields},['asset_id',...imageRequired])),
  tool('crop_image','用户要求切九宫格、切成 3x3 等时使用；将已选中的一张上传图或画布作品按行列等分，保存为独立作品。不调用生图模型。',obj({asset_id:str,rows:{type:'integer'},cols:{type:'integer'}})),
  tool('edit_text','添加或修改已有作品的独立文字层，不调用生图。坐标是百分比，size 是相对 1080 宽画板的字号。',obj({asset_id:str,text:str,x:{type:'number'},y:{type:'number'},size:{type:'number'},color:str})),
  tool('restore_version','将指定作品的历史版本恢复为一个新版本，保留所有历史。索引从 0 开始。',obj({asset_id:str,version_index:{type:'integer'}})),
@@ -72,18 +73,17 @@ const instructions=`你是 Forma，面向中文用户的设计 Agent。根据当
 给用户的回复使用自然的纯文本：用短段落和必要的编号组织内容，不使用 Markdown 标题、加粗、代码围栏或表格标记。工具参数中的生图提示词不受这条展示规则限制。
 如果你在正式修订方案中提议“用户同意后修改一张已有作品”，必须先调用 propose_pending_action，使用真实 target_asset_id、确定的方向内容和最终 aspect_ratio；没有明确作品 ID 就先问用户，不要在回复文字里臆测。只讨论多个方向且没有默认选择时，结构化记录候选，不得暗选一个。此工具只登记提议，不会生成图片。
 你有商品海报方法：保留主体外观和品牌事实。产品参考用于保持商品一致，风格参考只用于提取色彩、光线、气氛和材质；必须按照计划中的 newComposition 改变场景、机位与构图，不能直接复刻参考图。先理解本张 planItem 的 designIntent、copyDirection、sellingPoint 与整套交付规格，再决定信息层级、构图和是否需要额外设计文字。电商套图的各张图片应各自完成信息职责，不能只把有卖点表达目的的图片做成无字商品摄影；若本张设计意图明确是干净展示商品或平台要求无字，则可以选择 text_mode=none。用户或已采用方案给出明确文案时逐字执行；其余情况只依据用户提供的事实和图片可见特征写简短、可证实的文案，不得编造功效、价格、优惠、品牌或未经证实的卖点。缺少功能依据时可表达可见结构或真实使用场景，不把推测写成产品承诺。若没有可靠文字或用户要求无字，选择 text_mode=none，text_content 可省略或填空数组；有字时选择 text_mode=model_render，并在 text_content 中逐条给出准确原句、主副层级及具体位置、对齐、大小关系和避让，让生图模型直接完成，不调用 edit_text 叠默认字体。修改已有作品且用户要求原图设计文字保持不变时，使用 edit_image 的 text_mode=preserve，text_content 留空；不要误选 model_render 后漏填文案，也不要用 none 让原图文字消失。商品自身已有的标签文字不算额外设计文案。成图文字和版式未经核对不得声称已验收。reference_ids 只填本轮确实要引用的图片 ID，空数组就是不增加参考图，后端不会自动补入所有选中图片。修改已有作品必须用 edit_image 并填真实 asset_id，原作品已经自动作为输入，不要再填进 reference_ids；修改结果会作为新作品放到画布，原作品保留。新建图片用 create_image。用户或本轮交付计划明确了整套画幅比例时，在 aspect_ratio 填该最终比例，不要只把比例写在 prompt 中；未指定时可省略。需要图片时直接工具调用，不能只说马上开始。每轮最多一张图片、总共最多 5 步。根据实际结果决定下一步，失败不得声称成功、不得自动重试生图。完成时只描述已经落地的结果，不输出内部推理。只调用已提供工具。`;
-export async function runAgent({project,job,contextSnapshot=null,env,budget,dataDir,emit,persist,fetcher=fetch,signal,audit=()=>{},trace=()=>{}}){
+export async function runAgent({project,job,catalog=materialCatalog(project),contextSnapshot=null,env,budget,dataDir,emit,persist,fetcher=fetch,signal,audit=()=>{},trace=()=>{}}){
  const check=()=>{if(job.cancelled||signal?.aborted)throw Error('任务已停止，已完成的结果已保存。')};
  const requestSignal=ms=>signal?AbortSignal.any([signal,AbortSignal.timeout(ms)]):AbortSignal.timeout(ms);
- const refs=[...(project.uploads||[]).map(u=>({...u})),...(project.assets||[]).map(a=>({id:a.id,url:a.versions.at(-1).image,label:a.title,source:a.source}))];
+ const refs=catalog.refs;
  function fileData(url){if(!/^\/(media\/[a-zA-Z0-9.-]+|assets\/[a-zA-Z0-9.-]+)$/.test(url))throw Error('不支持的素材路径');const file=url.startsWith('/media/')?path.join(dataDir,url.slice(1)):path.join(dataDir,'..','dist',url.slice(1));const ext=path.extname(file);return `data:image/${ext==='.jpg'?'jpeg':ext.slice(1)};base64,${readFileSync(file).toString('base64')}`}
  const selected=job.selection||[];
- const inherited=selected.flatMap(id=>project.assets.find(a=>a.id===id)?.source?.referenceIds||[]);
- const effectiveSelection=[...new Set([...selected,...inherited])];
- const chosen=refs.filter(r=>effectiveSelection.includes(r.id));
+ const effectiveSelection=withSources(catalog,selected);
+ const chosen=effectiveSelection.map(id=>refs.find(r=>r.id===id));
  const historicalRefs=refs.filter(r=>contextSnapshot?.historicalVisualIds.includes(r.id)&&!effectiveSelection.includes(r.id)&&r.kind!=='document');
  job.input={referenceCount:chosen.length,imageCount:chosen.filter(r=>r.kind!=='document').length,documentCount:chosen.filter(r=>r.kind==='document').length};persist();
- const context={brief:job.taskContext?.latestRevision?.content||(!job.creativeTaskId?project.brief:''),contextSnapshot,taskContext:job.taskContext||null,selection:effectiveSelection,selected,uploads:project.uploads.map(({id,label,role})=>({id,label,role:role||'reference'})),assets:project.assets.map(a=>({id:a.id,title:a.title,versionCount:a.versions.length,text:a.versions.at(-1).layer,source:a.source||null})),planItem:job.planItem||null};
+ const context={brief:job.taskContext?.latestRevision?.content||(!job.creativeTaskId?project.brief:''),contextSnapshot,taskContext:job.taskContext||null,selection:effectiveSelection,selected,uploads:catalog.uploads,assets:catalog.assets,planItem:job.planItem||null};
  const internalTexts=new Set((project.jobs||[]).filter(j=>/^(initial-verification|verification-schema-fixed)/.test(j.requestId||'')).map(j=>j.text));
  const historyTaskId=job.contextTaskId||job.creativeTaskId;
  const taskJobIds=new Set((project.jobs||[]).filter(j=>j.creativeTaskId===historyTaskId).map(j=>j.id));
@@ -95,7 +95,7 @@ export async function runAgent({project,job,contextSnapshot=null,env,budget,data
  const proposalTool=availableTools.find(t=>t.function.name==='propose_pending_action');
  if(job.planItem||!job.creativeTaskId||!permitsEffect(job.routingDecision,'save_draft'))availableTools.splice(availableTools.indexOf(proposalTool),1);
  else proposalTool.function.parameters.properties.target_asset_id.enum=(job.taskContext?.delivered||[]).map(item=>item.assetId).filter(id=>project.assets.some(asset=>asset.id===id));
- for(const name of ['create_image','edit_image']){const parameters=availableTools.find(t=>t.function.name===name)?.function.parameters;if(parameters){const referenceField=parameters.properties.reference_ids;referenceField.items.enum=chosen.filter(r=>r.kind!=='document'&&(name!=='edit_image'||r.id!==job.planItem?.targetAssetId)).map(r=>r.id);if(name==='edit_image')referenceField.maxItems=2}}
+ for(const name of ['create_image','edit_image']){const parameters=availableTools.find(t=>t.function.name===name)?.function.parameters;if(parameters){const referenceField=parameters.properties.reference_ids;referenceField.items.enum=chosen.filter(r=>r.kind!=='document'&&(name!=='edit_image'||r.id!==job.planItem?.targetAssetId)).map(r=>r.id);if(name==='edit_image')referenceField.maxItems=IMAGE_INPUT_LIMIT-1}}
  const boundAspectRatio=requestedImageSize(job.originalText||job.text)?.ratio||null;
  if(boundAspectRatio)for(const name of ['create_image','edit_image']){const parameters=availableTools.find(t=>t.function.name===name)?.function.parameters;if(parameters){parameters.properties.aspect_ratio.enum=[boundAspectRatio];parameters.required.push('aspect_ratio')}}
  const cropSources=chosen.filter(r=>r.kind!=='document');availableTools.find(t=>t.function.name==='crop_image').function.parameters.properties.asset_id.enum=cropSources.map(r=>r.id);
@@ -112,7 +112,7 @@ export async function runAgent({project,job,contextSnapshot=null,env,budget,data
   emit('planning',step?'根据工具结果继续处理':'理解需求与所选素材');
   const model='glm-5.3-flash';
   trace('agent_request',{planItemId:job.planItem?.id||null,step,model,messages,availableTools:availableTools.map(t=>t.function.name),toolChoice:'auto',maxTokens:8192,reasoningEffort:'low'});
-  const request=()=>fetcher('https://open.bigmodel.cn/api/paas/v4/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${env.ZHIPU_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({model,messages,tools:availableTools,tool_choice:'auto',max_tokens:8192,reasoning_effort:'low',thinking:{type:'enabled',clear_thinking:false},stream:false}),signal:requestSignal(180000)});
+  const started=Date.now();const request=()=>fetcher('https://open.bigmodel.cn/api/paas/v4/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${env.ZHIPU_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({model,messages,tools:availableTools,tool_choice:'auto',max_tokens:8192,reasoning_effort:'low',thinking:{type:'enabled',clear_thinking:false},stream:false}),signal:requestSignal(180000)});
   const reservation=budget.reserve(job.id,5);
   let response;
   try{response=await request();check();budget.finish(reservation,response.ok?'estimated':'uncertain')}
@@ -130,7 +130,7 @@ export async function runAgent({project,job,contextSnapshot=null,env,budget,data
   const msg=result.choices?.[0]?.message;
   check();
   if(!msg)throw Error('理解模型未返回有效结果。');
-  trace('agent_output',{planItemId:job.planItem?.id||null,step,model,rawMessage:msg,usage:result.usage||null});
+  trace('agent_output',{elapsedMs:Date.now()-started,planItemId:job.planItem?.id||null,step,model,rawMessage:msg,usage:result.usage||null});
   job.usage.push({model,...result.usage});persist();
   if(!msg.tool_calls?.length){
    if(job.planItem&&!imageAttempted){if(!missingToolCorrected){missingToolCorrected=true;audit('tool_missing',{planItemId:job.planItem.id,expectedTool:job.planItem.targetAssetId?'edit_image':'create_image',modelReplyLength:String(msg.content||'').length});emit('tool_missing','模型只回复文字，正在要求其执行图片工具',{planItemId:job.planItem.id});messages.push({role:'assistant',content:msg.content||''},{role:'user',content:`这是一项明确的图片任务。请立即调用 ${job.planItem.targetAssetId?'edit_image':'create_image'}；若不能调用则明确报错，不能只用文字声称完成。`});continue}throw Error('模型未调用图片工具，本张图片未生成。')}
@@ -201,19 +201,19 @@ export async function runAgent({project,job,contextSnapshot=null,env,budget,data
      trace('prompt_assembly',{planItemId:job.planItem?.id||null,beforePrompt,afterPrompt:args.prompt,replaced:beforePrompt!==args.prompt,sourceRevisionId:job.executionRevisionId||null,...traceMeta});
      if(name==='create_image'&&(typeof args.title!=='string'||!args.title.trim()||args.title.length>120))throw Error('作品标题必须是 1–120 字的非空文字，本张图片未生成。');
      const selectedImageIds=chosen.filter(r=>r.kind!=='document').map(r=>r.id);
-     if(!Array.isArray(args.reference_ids)||args.reference_ids.length>3||new Set(args.reference_ids).size!==args.reference_ids.length||args.reference_ids.some(id=>typeof id!=='string'||!selectedImageIds.includes(id)))throw Error('Agent 提供了无效、重复或超量的参考素材 ID，本张图片未生成。');
+     if(!Array.isArray(args.reference_ids)||args.reference_ids.length>IMAGE_INPUT_LIMIT||new Set(args.reference_ids).size!==args.reference_ids.length||args.reference_ids.some(id=>typeof id!=='string'||!selectedImageIds.includes(id)))throw Error('Agent 提供了无效、重复或超量的参考素材 ID，本张图片未生成。');
      const referenceIds=args.reference_ids;
      if(name==='edit_image'&&job.planItem?.targetAssetId&&args.asset_id!==job.planItem.targetAssetId)throw Error('待修改作品 ID 与本轮目标不一致，本张图片未生成。');
      emit('tool_params','已确认图像调用参数',{tool:name,args:safeArgs(name,args),model:IMAGE_MODEL,reserveFen:imageReserveFen(env)});
      const target=name==='edit_image'?project.assets.find(a=>a.id===args.asset_id):null;if(name==='edit_image'&&!target)throw Error('待修改作品不存在。');
      if(target&&referenceIds.includes(target.id))throw Error('待修改作品由 asset_id 指定，不要重复放入 reference_ids；本张图片未生成。');
-     if(target&&referenceIds.length>2)throw Error('修改图片最多可额外引用两张图片；本张图片未生成。');
+     if(target&&referenceIds.length>=IMAGE_INPUT_LIMIT)throw Error('修改图片最多可额外引用九张图片；本张图片未生成。');
      const validReferenceIds=referenceIds;
      const inputRefs=validReferenceIds.map(id=>{const r=refs.find(r=>r.id===id);if(!r||r.kind==='document'||!effectiveSelection.includes(id))throw Error('请使用本轮已提供的真实参考素材 ID');return r.url}).map(fileData);
-     if(target)inputRefs.unshift(fileData(target.versions.at(-1).image));
+     if(target)inputRefs.unshift(fileData(refs.find(r=>r.id===target.id).url));
      check();const priceFen=imageReserveFen(env),reservation=budget.reserve(job.id,priceFen);try{audit('image_request',{planItemId:job.planItem?.id||null,tool:name,model:IMAGE_MODEL,prompt:args.prompt,targetAssetId:target?.id||null,referenceIds:validReferenceIds,referenceImageCount:inputRefs.length,reserveFen:priceFen})}catch(error){budget.finish(reservation,'released');throw error}imageAttempted=true;persist();emit('generating',`正在生成一张图片 · 按当前公开单价预留 ¥${(priceFen/100).toFixed(2)}`);
      const imageSize=finalSize?.size||'2K';
-     trace('seedream_request',{planItemId:job.planItem?.id||null,tool:name,model:IMAGE_MODEL,prompt:args.prompt,textMode:textIntent.mode,textContent:textIntent.content,aspectRatio:finalSize?.ratio||'auto',size:imageSize,responseFormat:'b64_json',stream:false,watermark:false,referenceIds:validReferenceIds,referenceImageCount:inputRefs.length,targetAssetId:target?.id||null,reserveFen:priceFen});
+     trace('seedream_request',{snapshotId:contextSnapshot?.jobId,plannedReferenceIds:job.selection,planItemId:job.planItem?.id||null,tool:name,model:IMAGE_MODEL,prompt:args.prompt,textMode:textIntent.mode,textContent:textIntent.content,aspectRatio:finalSize?.ratio||'auto',size:imageSize,responseFormat:'b64_json',stream:false,watermark:false,referenceIds:validReferenceIds,referenceImageCount:inputRefs.length,targetAssetId:target?.id||null,reserveFen:priceFen});
      try{
       const payload={model:IMAGE_MODEL,prompt:args.prompt,size:imageSize,response_format:'b64_json',stream:false,watermark:false};if(inputRefs.length)payload.image=inputRefs;
       let resp;const requestStartedAt=Date.now();

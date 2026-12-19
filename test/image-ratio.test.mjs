@@ -96,7 +96,7 @@ test('ID 被误填为提示词时先纠正；正确指令用方图尺寸发送�
   assert.deepEqual(editSchema.asset_id.enum,[assetId]);
   assert.equal(editSchema.prompt.enum,undefined);
   assert.deepEqual(editSchema.reference_ids.items.enum,[uploadId]);
-  assert.equal(editSchema.reference_ids.maxItems,2);
+  assert.equal(editSchema.reference_ids.maxItems,9);
   assert.deepEqual(editSchema.aspect_ratio.enum,['1:1']);
   assert.ok(body.tools.find(tool=>tool.function.name==='edit_image').function.parameters.required.includes('aspect_ratio'));
   const message=glmCalls===1?toolCall(assetId):toolCall('把原图改为 1:1 方图，保留原图的产品、文字和排版，仅重新适配两侧留白。');
