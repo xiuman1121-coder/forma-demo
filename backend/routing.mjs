@@ -95,7 +95,7 @@ export function decisionFromPlanning(message,{onRecovery}={}){
   return {parsed,decision:authorizeTaskDecision({version:1,goal:'',stage:mode==='conversation'?'discuss':'execute',operation:mode==='conversation'?'read':mode,relation:'new',source:'legacy_plan',reason:'旧版 Planning 仅提供 mode，按操作推导权限'})};
  }
  const {goal='',stage:legacyStage,operation,relation='new',reason,blockingQuestion,taskId,sourceJobId,sourceRevisionId,pendingActionId,confirmPreviousPlan,approval,materialRoles,responseType}=proposed;
- if(!['none','read','draft','revise','confirm','generate','edit','crop_grid','clarify'].includes(operation)||!['new','continue','revise','unresolved'].includes(relation))throw Error('Routing 决策结构无效，未执行图像工具。');
+ if(!['none','read','draft','revise','confirm','generate','edit','crop_grid','clarify'].includes(operation)||!['new','continue','revise','unresolved'].includes(relation))throw Error('无法确定要执行的操作。请说明是原样放入画布、修改已有图片，还是生成新图。');
  const normalizedOperation=operation==='none'?'read':operation;
  const stage=normalizedOperation==='clarify'?'clarify':['generate','edit','crop_grid'].includes(normalizedOperation)?'execute':['draft','revise','confirm'].includes(normalizedOperation)||responseType==='analysis'||responseType==='plan'||legacyStage==='plan'?'plan':'discuss';
  if(stage==='clarify'&&!String(blockingQuestion||'').trim())throw Error('澄清请求缺少具体问题，未执行图像工具。');
@@ -124,3 +124,18 @@ export function authorizeTaskDecision(proposal,{confirmedApproval=false}={}){
 
 export function permitsEffect(decision,effect){return !!decision?.allowedEffects?.includes(effect)}
 export function requireEffect(decision,effect){if(!permitsEffect(decision,effect))throw Error(`当前任务未授权 ${effect}，未修改项目数据或调用工具。`)}
+
+// Only accept complete placement commands. A model proposal alone cannot write assets.
+export function originalPlacement(text){
+ const input=text.normalize('NFKC').replace(/[\s，,。！!、]/g,'');
+ if(input.length>150)return null;
+ const verb='(?:放|添加|摆|贴|拖|导入|移|加|展示|显示|铺)(?:进|入|到|在|至)?';
+ const target='画布(?:上面|里面|上|里|中)?';
+ const images='(?:这些|这|所选的?|上传的?|我上传的?|全部|所有)?(?:(\\d+|[一二两三四五六七八九十])张?)?(?:原图|图片|照片|素材|图)?';
+ const keep='(?:原封不动地?|原样|直接|只需|只要|按原图|保持原样|保持不变|(?:其他|其它|什么(?:东西)?)?(?:都|也)?(?:不要|不用|无需|别)(?:做任何|做|进行)?(?:修改|改变|改动|改|处理|生成|重绘))';
+ const command=input.replace(/^(?:麻烦|请)?(?:你)?(?:帮我|给我)?/,'');
+ const match=command.match(new RegExp('^(?:'+keep+')*(?:把|将)?'+images+'(?:'+keep+')*'+verb+target+'(?:'+keep+'|即可|就好|吧|了)*$'));
+ if(!match)return null;
+ const n=match[1]?.replace('两','二');
+ return {operation:'add_to_canvas',count:n?Number(n)||'零一二三四五六七八九十'.indexOf(n):null};
+}

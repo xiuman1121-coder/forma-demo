@@ -1,3 +1,5 @@
+import {originalPlacement} from './backend/routing.mjs';
+import {imageDimensions} from './backend/image-size.mjs';
 import {separate,editLayers} from './backend/layers.mjs';
 import {place,boxes} from './backend/placement.mjs';
 import {whiteProductPlan} from './backend/white-product.mjs';
@@ -263,12 +265,33 @@ const server=http.createServer(async(req,res)=>{
     if(active)return json(409,{error:'请等待当前任务结束'});
     const verified=b.answer&&!previousPlan?resolveChoice(state,b.answer):null;
     if(verified)Object.assign(b,verified);
-    if(!env.ZHIPU_API_KEY)return json(400,{error:'尚未配置智谱 API Key'});
     if(typeof b.text!=='string'||!b.text.trim()||b.text.length>6000||typeof b.requestId!=='string')throw Error('需求格式无效');
     const supplied=Array.isArray(b.selection)?[...new Set(b.selection)]:[];
     if(supplied.some(id=>!state.uploads.some(u=>u.id===id)&&!state.assets.some(a=>a.id===id)))throw Error('参考素材不存在，请重新添加');
     if(!previousPlan&&[...b.text.matchAll(/@图片(\d+)/g)].some(([,n])=>!supplied[Number(n)-1]))return json(400,{error:'引用的图片编号不存在，请用 @ 重新选择。'});
     const selection=supplied;
+    const placement=p==='/api/run'&&!b.answer&&originalPlacement(b.text);
+    if(placement){
+     const uploads=selection.map(id=>state.uploads.find(u=>u.id===id&&u.kind==='image'));
+     if(!uploads.length||uploads.some(u=>!u)||(placement.count!==null&&placement.count!==uploads.length))
+      return json(400,{error:'请附上要原样放入画布的图片，并确认张数与指令一致。'});
+     const added=[],occupied=boxes(state,dataDir);
+     for(const u of uploads){
+      const size=imageDimensions(readFileSync(path.join(dataDir,u.url.slice(1))));
+      const asset={id:randomUUID(),title:u.label||'原图',...place(occupied,size?size.width+':'+size.height:null),
+       source:{operation:'add_to_canvas',referenceIds:[u.id]},versions:[{image:u.url,layer:{text:'',x:8,y:12,size:56,color:'#ffffff'},at:new Date().toISOString()}]};
+      added.push(asset);
+     }
+     state.assets.push(...added);
+     rememberCanvas({ids:added.map(a=>a.id)});
+     state.title ||= b.text.slice(0,24);
+     state.messages.push({role:'user',text:b.text,attachments:uploads},{role:'assistant',text:'已将 '+added.length+' 张原图放到画布，图片内容保持不变。'});
+     state.jobs.push({id:randomUUID(),requestId:b.requestId,startedAt:new Date().toISOString(),finishedAt:new Date().toISOString(),selection,text:b.text,status:'completed',events:[],usage:[],routingDecision:{operation:'add_to_canvas',source:'local',allowedEffects:['asset_write']}});
+     persist();
+     return json(200,snapshot());
+    }
+    if(!env.ZHIPU_API_KEY)return json(400,{error:'尚未配置智谱 API Key'});
+
     const job={startedAt:new Date().toISOString(),id:randomUUID(),requestId:b.requestId,text:b.text,explicitSelection:[...(previousPlan?.explicitSelection||selection)],selection,status:'pending',events:[],usage:[],technicalStatus:'pending',qualityStatus:'not_evaluated'};
     if(verified){job.confirmedChoice=verified.confirmedChoice;state.jobs.at(-1).choice.picked=b.answer.id}
     if(productPhoto){

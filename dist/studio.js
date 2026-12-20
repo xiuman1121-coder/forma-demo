@@ -185,10 +185,20 @@ function positionSelectionToolbar(){
   outline.style.left=left-box.left+'px';outline.style.top=top-box.top+'px';outline.style.width=right-left+'px';outline.style.height=bottom-top+'px'}
 }
 const downloadLabel='<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>下载';
-let layerMode=false;
+let layerMode=false,afterLayers=null;
 function protectCanvas(e){
  if(!layerMode||e.target.closest('#layer-bar,.layer-stage,#plus,#minus')||e.target.id==='viewport')return;
- if(e.type==='pointerdown')$('#layer-bar .close')?.click();
+ if(e.type==='pointerdown'||e.type==='click'){
+  const project=e.target.closest('[data-project]')?.dataset.project;
+  const nav=e.target.closest('[data-view]')?.dataset.view;
+  const newProject=e.target.closest('#new-project');
+  $('#layer-bar .close')?.click();
+  if(layerMode){
+   if(project)afterLayers=()=>openProject(project);
+   else if(nav)afterLayers=()=>nav==='home'?freshHome():setView(nav);
+   else if(newProject)afterLayers=()=>$('#new-project').click();
+  }
+ }
  e.stopImmediatePropagation();
  if(layerMode)e.preventDefault();
 }
@@ -204,6 +214,8 @@ async function openLayers(){
   layerMode=false;
   document.body.classList.remove('layer-mode');
   render();editor();
+  const next=afterLayers;afterLayers=null;
+  if(next)queueMicrotask(next);
  };
  async function update(path,source,edits,data){
   if(projectId!==state.project.id||state.project.assets.find(a=>a.id===source.id)?.versions.at(-1).image!==source.versions.at(-1).image)throw Error('作品已更新，请重新打开图层');
@@ -239,6 +251,11 @@ async function openLayers(){
 }
 function editor(){const toolbar=$('#editor');if(!selectedIds.size||state?.readOnly){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span>${selectedIds.size===1?`<button type="button" id="split-layers" ${active()?'disabled':''}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>拆分图层</button>`:''}<button type="button" id="download-selected" aria-label="下载已选作品">${downloadLabel}</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14m-9 4v7m4-7v7"/></svg>删除</button>`;if($('#split-layers'))$('#split-layers').onclick=openLayers;$('#download-selected').onclick=downloadSelected;if(downloadProgress)showDownloadProgress(downloadProgress);$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
 let toastTimer;
+function showUndo(toast){
+ clearTimeout(toastTimer);
+ for(const other of document.querySelectorAll('.undo-delete'))other.hidden=other!==toast;
+ toastTimer=setTimeout(()=>{toast.hidden=true},30000);
+}
 async function changeCanvas(path,body={}){
  if(!state||active()||mutating||submitting||uploading||dragging)return;
  const previous=state.project.assets.length;
@@ -251,8 +268,7 @@ async function changeCanvas(path,body={}){
  const button=$('#undo-assets-button');
  button.textContent=path==='undo-canvas'?'重做':'撤销';
  button.onclick=()=>changeCanvas(path==='undo-canvas'?'redo-canvas':'undo-canvas');
- toast.hidden=false;
- clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.hidden=true,5000);
+ showUndo(toast);
 }
 function removeSelected(){if(selectedIds.size)return changeCanvas('remove-assets',{ids:[...selectedIds]})}
 function showDownloadProgress(message){
@@ -288,7 +304,7 @@ function renderLibrary(){
  if(librarySignature===signature)return;
  librarySignature=signature;coverObserver.disconnect();$('#library-title').textContent='项目';$('#library-items').innerHTML=(state.projects||[]).map(p=>`<article class="project-card"><button class="project-open" data-project="${p.id}" title="${esc(p.title||'未命名项目')}"><span class="project-cover">${p.cover?`<img data-cover="${esc(p.cover)}${p.cover.startsWith('/media/')?'?thumb=1':''}" alt="" loading="lazy" decoding="async">`:`<span class="project-cover-empty">${esc((p.title||'未命名项目').slice(0,24))}</span>`}</span><span class="project-details"><strong>${esc(p.title||'未命名项目')}</strong></span></button><div class="project-footer"><time>${p.createdAt?projectDate.format(new Date(p.createdAt)):'创建时间未记录'}</time><details class="project-menu"><summary aria-label="${esc(p.title||'未命名项目')}的更多操作">···</summary><div class="project-menu-popover"><button type="button" ${state.readOnly?'disabled':''} data-delete="${p.id}">删除项目</button></div></details></div></article>`).join('');for(const img of document.querySelectorAll('[data-cover]'))coverObserver.observe(img);if(!$('#library-items').innerHTML)$('#library-items').innerHTML='<p class="library-empty">还没有项目，点击左侧“新建项目”开始创作。</p>'}
 function requestDelete(id){const project=state.projects?.find(p=>p.id===id);if(!project)return;document.querySelectorAll('.project-menu[open]').forEach(menu=>menu.open=false);pendingDeleteId=id;$('#delete-project-name').textContent=project.title||'未命名项目';$('#delete-confirm').showModal()}
-async function deleteProject(id){if(active()){$('#error').textContent='请先等待当前创作完成。';return}if(!await action('delete',{id}))return;deletedProjectId=id;$('#undo-delete').hidden=false;if(view==='work')setView('projects');renderLibrary()}
+async function deleteProject(id){if(active()){$('#error').textContent='请先等待当前创作完成。';return}if(!await action('delete',{id}))return;deletedProjectId=id;showUndo($('#undo-delete'));if(view==='work')setView('projects');renderLibrary()}
 function hasProjectContent(){const p=state?.project;return !!p&&(!!p.messages.length||!!p.uploads.length||!!p.assets.length)}
 async function freshHome(){if(uploading||submitting)return false;if(hasProjectContent()&&state.project.id!==homeProjectId){saveDraft();if(!await action('new',{}))return false;refs.clear();automatic.clear();selected='';selectedIds.clear();$('#prompt').value='';render();editor()}homeProjectId=state.project.id;setView('home');$('#prompt').focus();return true}
 async function ensureHomeProject(){if(view!=='home'||state.project.id===homeProjectId||!hasProjectContent())return true;const text=$('#prompt').value;if(!await action('new',{}))return false;refs.clear();automatic.clear();selected='';selectedIds.clear();$('#prompt').value=text;homeProjectId=state.project.id;render();editor();return true}
@@ -613,14 +629,18 @@ mountWhiteProduct(async (photo,uploaded)=>{
    photo.projectId=created.project.id;
   }
   if(!photo.uploadId){
-   const file=await prepareImage(photo.file);
+   const file=photo.split?photo.file:await prepareImage(photo.file);
    const result=await apiImage(file,new Blob(),photo.projectId);
    photo.uploadId=result.uploadedId;
   }
   uploaded();
-  state=await api('white-product',{projectId:photo.projectId,photoId:photo.uploadId,requestId:photo.requestId});
+  state=photo.split?await api('run',{projectId:photo.projectId,requestId:photo.requestId,text:'把原图放到画布上',selection:[photo.uploadId]}):await api('white-product',{projectId:photo.projectId,photoId:photo.uploadId,requestId:photo.requestId});
   sessionStorage.setItem('forma-current',state.project.id);
   last=state.revision;selected='';selectedIds.clear();autoFittedJobId='';
   loadDraft();$('#error').textContent='';render();editor();setView('work');
+  if(photo.split){
+   selected=state.project.assets[0].id;selectedIds=new Set([selected]);syncSelection();render();editor();
+   requestAnimationFrame(()=>openLayers());
+  }
  }finally{mutating--}
 });
