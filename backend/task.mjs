@@ -55,6 +55,21 @@ export function deliveryStatus(job){
  return {planned:items.length,delivered,pending:items.filter(item=>item.status==='pending').length,failed:items.filter(item=>item.status==='failed').length,quality:'not_evaluated'};
 }
 
+export function bindTaskProduct(project,task,job,decision,plan){
+ if(plan.mode!=='generate'||!task||job.explicitSelection?.length||decision.relation!=='continue')return;
+ const roles=decision.materialRoles;
+ const ids=roles?.productIds||[];
+ if(ids.length!==1||roles.styleIds?.includes(ids[0]))return;
+ const id=ids[0];
+ const sources=withSources(materialCatalog(project),[...(task.sourceIds||[]),...(task.productIds||[])]);
+ if(!sources.includes(id)||!project.uploads.some(u=>u.id===id&&u.kind!=='document'&&(u.role==='product'||task.productIds?.includes(id))))return;
+ for(const item of plan.items){
+  if(item.status==='completed'||item.referenceIds.length||item.dependsOn?.length)continue;
+  item.referenceIds=[id];
+  if(!job.selection.includes(id))job.selection.push(id);
+ }
+}
+
 export function parsePlan(message,job,project){
  const parsed=parsePlanningJSON(message?.content);
  if(!['conversation','images','generate','edit'].includes(parsed.mode))throw Error('交付计划类型无效');
@@ -404,6 +419,10 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
  validateImageInputs(plan.items);
  let creativeTask=job.creativeTaskId?ensureCreativeTasks(project).find(task=>task.id===job.creativeTaskId):null;
  if(!creativeTask&&job.plan?.revisionOf){const old=project.jobs?.find(previous=>previous.id===job.plan.revisionOf);creativeTask=ensureCreativeTasks(project).find(task=>task.id===old?.creativeTaskId)||null;}
+ if(plan?.revisionOf){
+  const prior=project.jobs?.find(j=>j.id===plan.revisionOf&&j.creativeTaskId===creativeTask?.id);
+  if(prior?.routingDecision?.materialRoles)decision.materialRoles=prior.routingDecision.materialRoles;
+ }
  decision=authorizeTaskDecision(decision);
  if(decision.authorizationSource==='denied_by_code_contract')return '本轮意图或执行权限不明确，请说明是查询、修改方案、确认方案，还是生成图片；当前没有修改任务或调用图像工具。';
  if(decision.operation==='draft'&&creativeTask)return '已找到现有创作任务；如要改动已有方案，请说明要修改的内容。本轮没有创建新方案。';
@@ -416,6 +435,7 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
   if(source.revision){job.executionRevision=structuredClone(source.revision);job.executionRevisionId=source.revision.id;plan.sourceRevisionId=source.revision.id;trace('execution_revision_bound',{taskId:creativeTask.id,revisionId:source.revision.id,version:source.revision.version,status:source.revision.status,source:source.reason});}
  }
  if(!creativeTask&&decision.operation!=='draft'&&decision.stage!=='clarify'&&(permitsEffect(decision,'save_draft')||permitsEffect(decision,'paid_image')||permitsEffect(decision,'local_image'))){requireEffect(decision,permitsEffect(decision,'save_draft')?'save_draft':'paid_image');creativeTask=createCreativeTask(project,job);trace('task_created',{taskId:creativeTask.id,sourceIds:creativeTask.sourceIds});}
+ if(plan?.items?.length&&permitsPaidImage(decision))bindTaskProduct(project,creativeTask,job,decision,plan);
  if(creativeTask&&(permitsEffect(decision,'save_draft')||permitsEffect(decision,'paid_image')||permitsEffect(decision,'local_image'))){requireEffect(decision,'save_draft');job.creativeTaskId=creativeTask.id;job.taskContext=taskSnapshot(creativeTask);project.activeCreativeTaskId=creativeTask.id;creativeTask.lastJobId=job.id;creativeTask.updatedAt=new Date().toISOString();creativeTask.sourceIds=[...new Set([...creativeTask.sourceIds,...job.selection])];const materialBinding=applyTaskMaterialRoles(project,creativeTask,job.selection,decision.materialRoles);trace('task_material_roles',{taskId:creativeTask.id,...materialBinding});if(!creativeTask.productIdentity&&plan?.styleAnalysis?.productIdentity)creativeTask.productIdentity=plan.styleAnalysis.productIdentity;
  if(plan.items.length)remember(creativeTask);
  job.taskContext=taskSnapshot(creativeTask);trace('task_state',{taskId:creativeTask.id,status:creativeTask.status,sourceIds:creativeTask.sourceIds,revisionVersion:creativeTask.revisions?.at(-1)?.version||null});persist();}
@@ -429,7 +449,7 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
  let note='';let attempts=0;
  plan.batchId ||= job.id;
  const occupied=boxes(project,dataDir);
- for(const item of plan.items)if(item.status!=='completed')item.position=place(occupied,item.aspectRatio,item.position);
+ for(const item of plan.items)if(item.status!=='completed')item.position=place(occupied,item.aspectRatio);
  const canvasStart=nextCanvasSlot(project);
  for(const [index,item] of plan.items.entries())item.canvasSlot ??=canvasStart+index;
  const dependsOnPriorImage=/(上一张|前一张|前一幅|前一版|上一幅|刚生成的图|先生成.{0,8}再)/;
