@@ -1,0 +1,22 @@
+#layer-editor{width:min(1060px,94vw);max-height:94dvh;padding:0;border:1px solid #ddd;border-radius:18px;color:#222;box-shadow:0 24px 80px #0002}
+#layer-editor::backdrop{background:#12131866;backdrop-filter:blur(5px)}
+#layer-editor header,#layer-editor footer{display:flex;align-items:center;gap:16px;padding:14px 20px}
+#layer-editor span,#layer-editor small{color:#68686f;font-size:13px;flex:1}
+#layer-editor section{display:grid;grid-template-columns:minmax(0,1fr) 238px;border-block:1px solid #eee}
+#layer-editor .stage{display:grid;place-items:center;min-height:42vh;background:#f4f4f6;padding:20px;overflow:hidden}
+#layer-editor .sheet{position:relative;line-height:0;max-width:100%;box-shadow:0 2px 12px #0001}
+#layer-editor canvas{display:block;max-width:100%;max-height:65vh;touch-action:none;cursor:move}
+#layer-editor .frame{position:absolute;pointer-events:none;outline:1.5px solid #467fff}
+#layer-editor .panel{display:flex;flex-direction:column;gap:14px;padding:18px;max-height:70vh;overflow:auto}
+#layer-editor .list,#layer-editor .controls{display:grid;gap:5px;grid-template-columns:minmax(0,1fr)}
+#layer-editor .list{max-height:32vh;overflow:auto;min-height:90px}
+#layer-editor button,#layer-editor small{border:0;background:transparent;text-align:left;padding:8px 10px;font-size:13px;font-weight:500;color:#444;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-radius:8px}
+#layer-editor button:hover,#layer-editor button[aria-pressed=true]{background:#eeeef0;color:#141414}
+#layer-editor .controls{border-top:1px solid #eee;padding-top:14px;gap:12px}
+#layer-editor label{display:flex;gap:8px;align-items:center;font-size:13px}
+#layer-editor input{min-width:0;accent-color:#202020}
+#layer-editor input:not([type=checkbox]){flex:1}
+#layer-editor input[type=text]{border:1px solid #ddd;border-radius:7px;padding:7px}
+#layer-editor .save{background:#19191c;color:white;padding:9px 18px}
+#layer-editor .close{font-size:22px;line-height:1}
+@media(max-width:720px){#layer-editor section{grid-template-columns:100%}#layer-editor .stage{min-height:0}#layer-editor canvas{max-height:36vh}#layer-editor .panel{max-height:35vh}#editor span{display:none}}

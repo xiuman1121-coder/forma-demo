@@ -1,3 +1,4 @@
+import {layerEditor} from './layers.js';
 import {downloadAssets} from './download.js';
 let downloadProgress='';
 import {snapMove} from './alignment.js';
@@ -6,7 +7,7 @@ const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>
 let automatic=new Set();
 let canvasMarkup='',state,selected='',selectedIds=new Set(),refs=new Set(),scale=1,last='',dragging=false,suppressCanvasClick=false,view='home',homeProjectId='',uploading=false,submitting=false,stopping=false,epoch=0,mutating=0,refreshFailures=0,authRedirecting=false,deletedProjectId='',pendingDeleteId='',autoFittedJobId='';
 function checkSession(response){if(response.status===401){if(!authRedirecting){authRedirecting=true;location.replace('/login?expired=1')}throw Error('登录已过期，请重新登录')}return response}
-async function api(path,body){const r=checkSession(await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}));if(r.status===204)return null;const data=await r.json();if(!r.ok)throw Error(data.error||'请求失败');return data}
+async function api(path,body){const r=checkSession(await fetch('/api/'+path,body?{...(['separate','save-layers'].includes(path)?{signal:AbortSignal.timeout(120000)}:{}),method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}));if(r.status===204)return null;const data=await r.json();if(!r.ok)throw Error(data.error||'请求失败');return data}
 async function apiImage(file,preview,projectId=state.project.id){if(preview.size>1024*1024)preview=new Blob();const r=checkSession(await fetch('/api/upload-image',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Forma-Compact':'1','X-Forma-Project-Id':projectId,'X-Forma-File-Name':encodeURIComponent(file.name),'X-Forma-Image-Type':file.type,'X-Forma-Preview-Bytes':String(preview.size)},body:new Blob([preview,file])}));const data=await r.json();if(!r.ok)throw Error(data.error||'上传失败');return data}
 function active(){return state?.readOnly||state?.project.jobs.some(j=>j.status==='running')}
 function elapsedLabel(job){
@@ -183,7 +184,22 @@ function positionSelectionToolbar(){
   outline.style.left=left-box.left+'px';outline.style.top=top-box.top+'px';outline.style.width=right-left+'px';outline.style.height=bottom-top+'px'}
 }
 const downloadLabel='<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>下载';
-function editor(){const toolbar=$('#editor');if(!selectedIds.size||state?.readOnly){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span><button type="button" id="download-selected" aria-label="下载已选作品">${downloadLabel}</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14m-9 4v7m4-7v7"/></svg>删除</button>`;$('#download-selected').onclick=downloadSelected;if(downloadProgress)showDownloadProgress(downloadProgress);$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
+function openLayers(){
+ const asset=state.project.assets.find(a=>selectedIds.has(a.id));
+ if(!asset||selectedIds.size!==1||active())return;
+ const projectId=state.project.id;
+ async function update(path,source,edits,data){
+  if(projectId!==state.project.id||state.project.assets.find(a=>a.id===source.id)?.versions.at(-1).image!==source.versions.at(-1).image)throw Error('作品已更新，请重新打开图层');
+  if(!await action(path,{id:source.id,edits,data}))throw Error($('#error').textContent||'操作失败');
+  const result=state.project.assets.find(a=>a.id===state.layerAssetId);
+  selected=result.id;selectedIds=new Set([selected]);
+  syncSelection();render();editor();
+  document.querySelector('.art.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  return result;
+ }
+ layerEditor(asset,()=>update('separate',asset),(...args)=>update('save-layers',...args));
+}
+function editor(){const toolbar=$('#editor');if(!selectedIds.size||state?.readOnly){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span>${selectedIds.size===1?`<button type="button" id="split-layers" ${active()?'disabled':''}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>${state.project.assets.find(a=>selectedIds.has(a.id))?.versions.at(-1).layers?'编辑图层':'图层分离'}</button>`:''}<button type="button" id="download-selected" aria-label="下载已选作品">${downloadLabel}</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14m-9 4v7m4-7v7"/></svg>删除</button>`;if($('#split-layers'))$('#split-layers').onclick=openLayers;$('#download-selected').onclick=downloadSelected;if(downloadProgress)showDownloadProgress(downloadProgress);$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
 let toastTimer;
 async function changeCanvas(path,body={}){
  if(!state||active()||mutating||submitting||uploading||dragging)return;

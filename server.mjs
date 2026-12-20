@@ -1,3 +1,5 @@
+import {separate,editLayers} from './backend/layers.mjs';
+import {place,boxes} from './backend/placement.mjs';
 import {whiteProductPlan} from './backend/white-product.mjs';
 import {gzip} from 'node:zlib';
 import {configureNetwork,providerFetch} from './backend/network.mjs';
@@ -296,6 +298,31 @@ const server=http.createServer(async(req,res)=>{
      if(fetcher===fetch||env.FORMA_VISUAL_REVIEW==='1')review(state,job,()=>{if(server.listening&&store.find(state.id)===state){if(job.plan.items.some(i=>i.repair?.status==='accepted'))state.version=randomUUID();store.save(state);revision=randomUUID()}},trace);
      persist()});
     return json(202,snapshot());
+   }
+   if(p==='/api/separate'||p==='/api/save-layers'){
+    if(active||b.expectedVersion!==state.version||b.projectId!==state.id)return json(409,{error:'请等待画布更新后重试'});
+    const asset=state.assets.find(a=>a.id===b.id);
+    const v=asset?.versions.at(-1);
+    if(!v)throw Error('作品不存在');
+    let result=asset;
+    if(p==='/api/separate'){
+     if(v.layers||v.layer?.text)throw Error('该作品已有编辑图层');
+     const layers=await separate(dataDir,v.image);
+     if(!layers)throw Error('未识别到独立主体或文字，请选择主体更清晰的作品');
+     if(store.find(state.id)!==state||state.version!==b.expectedVersion)return json(409,{error:'画布已变化，请重新分离'});
+     result={id:randomUUID(),title:asset.title+' · 分层',...place(boxes(state,dataDir),layers.width+':'+layers.height),
+      source:{operation:'separate',parentAssetId:asset.id,assetIds:[asset.id],referenceIds:asset.source?.referenceIds||[]},
+      versions:[{image:v.image,layer:v.layer,layers,at:new Date().toISOString()}]};
+     state.assets.push(result);
+     rememberCanvas({ids:[result.id]});
+    }else{
+     const {layers,bytes}=editLayers(v.layers,b.edits,b.data);
+     const image='/media/'+randomUUID()+'.jpg';
+     writeFileSync(path.join(dataDir,image.slice(1)),bytes,{mode:0o600});
+     versionAsset(asset,{layers,image});
+    }
+    persist();
+    return json(200,{...snapshot(),layerAssetId:result.id});
    }
    if(p==='/api/export'){
     const asset=state.assets.find(a=>a.id===b.id);if(!asset)throw Error('作品不存在');
