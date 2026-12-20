@@ -234,3 +234,17 @@ test('方版保留非方版式供理解，仅发送商品给绘图模型',async(
   assert.deepEqual(ctx.project.assets.at(-1).source.referenceIds,[product,style]);
  }finally{ctx.close()}
 });
+
+for(const selected of [[],[assetId]])test('独立作品无历史任务也能局部修改，选中数 '+selected.length,async()=>{
+ let calls=0;
+ const ctx=await setup({edit:true,selected,planned:false,text:'再做一张，左侧来光，大杯加六成水，右侧细节不动',fetcher:async(url,opt)=>{
+  const body=JSON.parse(opt.body);
+  if(url.includes('volces')){calls++;assert.equal(body.image.length,1);return {ok:true,json:async()=>({data:[{b64_json:image.toString('base64')}]})}}
+  if(!body.tools){
+   assert.ok(body.messages.at(-1).content.some(x=>x.type==='image_url'));
+   return reply({content:JSON.stringify({decision:{operation:'edit',relation:'continue',canvasIds:selected},mode:'edit',designMode:'local_edit',items:[{targetAssetId:assetId,referenceIds:[]}]})});
+  }
+  return reply(body.messages.some(m=>m.role==='tool')?{content:'完成'}:toolCall('edit_image',{asset_id:assetId,prompt:'左侧来光，大杯加六成水，右侧不变',reference_ids:[],text_mode:'preserve'}));
+ }});
+ try{const result=await ctx.run();assert.equal(calls,1,result);assert.equal(ctx.project.assets[1].source.parentAssetId,assetId)}finally{ctx.close()}
+});

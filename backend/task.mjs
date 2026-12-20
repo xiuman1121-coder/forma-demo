@@ -214,9 +214,11 @@ export function buildPlanningInput({project,job,dataDir,repairReason='',catalog=
  const brief=taskSnapshot(related.task)?.latestDesignRevision?.content||(!ensureCreativeTasks(project).length?project.brief||'':'');
  const current={confirmedChoice:job.confirmedChoice,contextSnapshot,productProfiles:relevantProfiles(project,[...selected]),brief,selection:[...selected],selectionSource:inherited.source,relatedTask:taskSnapshot(related.task),planChoices:(related.task?.revisions||[]).filter(r=>['analysis','design'].includes(r.kind)).slice(-20).map(r=>({revisionId:r.id,label:revisionLabel(r),sourceJobId:r.jobId,status:r.status})),directionChoices:directionOptions(related.task),uploads:catalog.uploads,assets:catalog.assets,routingContext:candidateContext};
  const seen=new Set();
- const visualIds=[...new Set([...selected,...contextSnapshot.historicalVisualIds])];
+ const sole=!selected.size&&catalog.assets.length===1?catalog.assets[0].id:null;
+ if(sole)current.soleCanvasAssetId=sole;
+ const visualIds=[...new Set([...selected,...contextSnapshot.historicalVisualIds,...(sole?[sole]:[])])];
  checkVisualFiles(visualIds.map(id=>catalog.refs.find(r=>r.id===id)),dataDir);
- const imageContent=visualIds.flatMap(id=>{const upload=catalog.refs.find(u=>u.id===id);if(upload?.kind==='document')return [{type:'text',text:`参考文件 ID=${id}，${upload.label}\n${String(upload.text||'')}`}];const url=upload?.previewUrl||upload?.url;if(!url)return [];const file=path.join(dataDir,url.slice(1));if(!existsSync(file))return [];seen.add(id);const ext=path.extname(file);return [{type:'text',text:`${selected.has(id)?'本轮素材':'历史视觉参考（不可当作本轮产品或生图素材）'} ID=${id}，角色=${upload?.role||'reference'}`},{type:'image_url',image_url:{url:`data:image/${ext==='.jpg'?'jpeg':ext.slice(1)};base64,${readFileSync(file).toString('base64')}`}}]});
+ const imageContent=visualIds.flatMap(id=>{const upload=catalog.refs.find(u=>u.id===id);if(upload?.kind==='document')return [{type:'text',text:`参考文件 ID=${id}，${upload.label}\n${String(upload.text||'')}`}];const url=upload?.previewUrl||upload?.url;if(!url)return [];const file=path.join(dataDir,url.slice(1));if(!existsSync(file))return [];seen.add(id);const ext=path.extname(file);return [{type:'text',text:`${selected.has(id)?'本轮素材':id===sole?'唯一画布作品（仅供识别指代）':'历史视觉参考（不可当作本轮产品或生图素材）'} ID=${id}，角色=${upload?.role||'reference'}`},{type:'image_url',image_url:{url:`data:image/${ext==='.jpg'?'jpeg':ext.slice(1)};base64,${readFileSync(file).toString('base64')}`}}]});
  return {seen,messages:[{role:'system',content:planningInstructions(memoryInstructions)},{role:'user',content:[{type:'text',text:JSON.stringify(current)+'\n用户需求：'+job.text+(repairReason?'\n上一版计划被执行门禁拒绝，必须修正：'+repairReason:'')},...imageContent]}],selectedIds:[...selected],relatedTaskId:related.task?.id||null,selectionSource:inherited.source,briefSource:related.task?.revisions?.length?'task_revision':brief?'legacy_project':'none',historyCount:contextSnapshot.recentTurns.length};
 }
 
@@ -326,7 +328,18 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
      job.previousProductIds=[...resolved.task.productIds];
     }
     trace('task_relation',{relation:decision.relation,taskId:resolved.task?.id||null,source:resolved.reason,candidates:routingContext.taskCandidates});
-    if(!resolved.task&&!job.plan&&!sourceReference.turn){decision={...decision,stage:'clarify',operation:'none',allowedEffects:['read'],blockingQuestion:'你想继续哪个创作任务或哪张作品？请用 @ 引用对应的画布作品。',reason:`无法唯一关联创作任务：${resolved.reason}`};}
+    // A standalone canvas asset can be edited without a draft or task history.
+    const standalone=decision.operation==='edit'&&decision.stage==='execute'&&!decision.taskId&&!decision.sourceRevisionId&&!decision.sourceJobId&&!decision.pendingActionId&&
+     result.parsed.items?.length===1&&['no_task','new_selected_material'].includes(resolved.reason);
+    const candidate=standalone&&result.parsed.items[0]?.targetAssetId;
+    const selectedWorks=project.assets.filter(a=>job.selection?.includes(a.id));
+    const direct=candidate&&((selectedWorks.length===1&&selectedWorks[0].id===candidate)||
+     (!job.selection?.length&&project.assets.length===1&&project.assets[0].id===candidate));
+    if(direct){
+     if(!job.selection?.length)job.selection=[candidate];
+     trace('standalone_canvas_edit',{targetAssetId:candidate});
+    }
+    if(!direct&&!resolved.task&&!job.plan&&!sourceReference.turn){decision={...decision,stage:'clarify',operation:'none',allowedEffects:['read'],blockingQuestion:'你想继续哪个创作任务或哪张作品？请用 @ 引用对应的画布作品。',reason:`无法唯一关联创作任务：${resolved.reason}`};}
     else if(resolved.task){job.creativeTaskId=resolved.task.id;job.taskContext=taskSnapshot(resolved.task);const inherited=inheritTaskSelection(project,job,resolved.task);job.selection=[...new Set([...(job.reuseProductOnly?job.selection:inherited.selection),...(resolved.task.productIds||[])])];trace('task_context_bound',{taskId:resolved.task.id,source:resolved.reason,selectionSource:inherited.source,selectedIds:job.selection,revisionVersion:job.taskContext.latestRevision?.version||null,confirmedRevisionId:job.taskContext.confirmedRevisionId});}
    }
    if(decision.stage==='execute')bindSourceUploads(project,job,decision,null,trace);

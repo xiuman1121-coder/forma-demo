@@ -36,6 +36,7 @@ export function mentionMap(selectedIds,project){
 
 export const canvasInstructions = `
 画布引用协议
+soleCanvasAssetId 是唯一画布作品。明确要求在此基础上另做一张、只改指定区域并保留其余画面时，用 edit、local_edit，canvasIds 和 targetAssetId 指向该作品。没有关联任务或历史方案时相关 ID 留 null，无需 @。新建无关任务不引用它。
 - current.mentions 中的 name 是用户在原话中引用的「作品名」，用它或旧版 @图片编号定位真实 ID，优先按原话分清商品、排版、风格和实际修改目标。同一个编号在不同轮次含义可能不同。附件并不自动表示要改它。
 - 未使用 @ 时，依据 contextSnapshot.canvasBatches（从早到晚）、作品标题与近期对话定位用户提到的作品。order 是批次内原序号，canvasOrder 是全画布序号。最近一组三张中的第三张看该组 order=3，不能取全画布第三张。删除留下的空号不可顶替。没有唯一答案要 clarify。
 - 在 decision.canvasIds 返回本轮用户指代的画布作品 ID 数组，未指代时用 []。它们可补充到 selection，供分析、编辑、生成或裁切使用。不要随意挑选其他作品。只有目录没有画面的图，不能声称已看过。
