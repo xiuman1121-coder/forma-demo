@@ -30,8 +30,14 @@ export function materialCatalog(project) {
 }
 
 export function withSources(catalog, ids) {
- const sources = ids.flatMap(id=>catalog.assets.find(a=>a.id===id)?.source?.referenceIds||[]);
- return [...new Set([...ids,...sources])].filter(id=>catalog.refs.some(r=>r.id===id));
+ const found=new Set(ids),queue=[...ids];
+ for(let n=0;n<queue.length;n++){
+  const source=catalog.assets.find(a=>a.id===queue[n])?.source;
+  for(const id of [...(source?.referenceIds||[]),source?.parentAssetId,...(source?.assetIds||[])].filter(Boolean)){
+   if(!found.has(id)&&catalog.refs.some(r=>r.id===id)){found.add(id);queue.push(id)}
+  }
+ }
+ return [...found].filter(id=>catalog.refs.some(r=>r.id===id));
 }
 
 export function executionContext(snapshot, job, plan) {

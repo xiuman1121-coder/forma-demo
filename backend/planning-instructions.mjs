@@ -30,7 +30,7 @@ const pending = `【待执行提议】
 const design = `【按任务选一条设计路径，designMode】
 local_edit 仅用于 edit。明确目标、修改范围和必须保留项。只改字时逐字给出新文字；只改水位时保留文字、背景、机位和其他结构。除非用户要求，不换场景、不重新排版。不要套用风格延展要求。
 style_extension 仅在新建且要求迁移风格、拓展新场景时用。styleAnalysis 分开描述主体、色光、材质和原场景。保持商品结构比例和颜色，逐张明确 newScene、newCamera、newComposition，不能只微调原来的道具位置。
-layout_transfer 指定沿用版式、替换主体或借鉴指定部分。按 referenceUses 说明各图用途，允许沿用指定构图，不照搬旧商品或无关文字。
+layout_transfer 用于借鉴版式的新建，也用于已有作品换画幅重新排版或纠正整体比例变形（mode=edit，保留 targetAssetId 作为作品来源）。这类 edit 的 copyDirection 明确列出最终保留的标题与文案原句、应删除的文字，不把变形字形或旧坐标当约束。这类 edit 必须填写 newComposition，说明新画幅内标题、商品和细节区域如何重新安排。保留内容、文字原句、商品身份与风格，不锁定原位置、字号或元素占比。用户要求优先于参考图比例；明确 1:1 就按 1:1 重排，不能整体挤压竖版。referenceIds 选最初未变形的版式参考及商品原图，referenceUses 分别说明用途；沿 source.referenceIds 和 parentAssetId 追溯，已变形的编辑目标仅供理解问题，不作为生成底图。没有可用的原始参考时保留目标作为参考并明确重排。按 referenceUses 说明各图用途，允许沿用指定构图，不照搬旧商品或无关文字。
 original 其他新建任务。以用途决定信息层级，非电商场景不强加卖点。
 
 【交付规格】
@@ -50,6 +50,7 @@ export function planningInstructions(extra=''){
 }
 
 export function executionDirection(plan,item){
+ if(plan.designMode==='layout_transfer'&&item.targetAssetId)return '按最终画幅重新安排版面，保留信息内容、风格及商品自然比例；位置、字号和留白允许调整。'+(item.newComposition||'');
  if(item.targetAssetId)return '仅按用户要求修改指定区域或内容，未要求变化的文字、构图和商品结构保留。';
  if(item.newComposition)return item.newComposition;
  if(plan.designMode==='style_extension')return '保持商品身份，在新场景中重新安排机位和构图。';

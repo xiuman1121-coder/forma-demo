@@ -181,3 +181,33 @@ test('画布排版引用与最近一组三张的第三张分别传入，编辑�
   assert.equal(ctx.project.assets.at(-1).source.parentAssetId,cup);
  }finally{ctx.close()}
 });
+
+test('换画幅重排保留来源但不把变形目标发送为底图',async()=>{
+ const ref='original-style';let sent=false;
+ const ctx=await setup({edit:true,planned:false,selected:[assetId,ref],text:'参考原始排版重绘为 1:1，文字内容不变，修正压缩',fetcher:async(url,opt)=>{
+  const body=JSON.parse(opt.body);
+  if(url.includes('volces')){
+   sent=true;
+   assert.equal(body.size,'2048x2048');
+   assert.equal(body.image.length,1);
+   assert.ok(body.image[0].endsWith(image.toString('base64')));
+   assert.match(body.prompt,/重新排版/);
+   assert.doesNotMatch(body.prompt,/排版和位置；不要重写/);
+   return {ok:true,json:async()=>({data:[{b64_json:(()=>{const b=Buffer.from(image);b.writeUInt32BE(b.readUInt32BE(16),20);return b.toString('base64')})()}]})};
+  }
+  if(!body.tools)return reply({content:JSON.stringify({mode:'edit',designMode:'layout_transfer',deliverySpec:{aspectRatio:'1:1'},items:[{targetAssetId:assetId,newComposition:'标题顶部，商品左侧，右侧圆形特写重新分配留白',referenceIds:[ref],referenceUses:[{id:ref,use:'原始未压缩版式参考'}]}]})});
+  return reply(body.messages.some(m=>m.role==='tool')?{content:'已保存'}:toolCall('edit_image',{asset_id:assetId,prompt:'按原始参考重新排版，保持商品自然比例',reference_ids:[ref],aspect_ratio:'1:1',text_mode:'preserve'}));
+ }});
+ try{
+  ctx.project.uploads.push({id:ref,kind:'image',url:original});
+  const target='/media/distorted.png';
+  writeFileSync(path.join(ctx.dir,target.slice(1)),readFileSync(path.join(base,'dist/assets/b.png')));
+  ctx.project.assets[0].versions[0].image=target;
+  await ctx.run();
+  assert.ok(sent);
+  assert.equal(ctx.job.plan.designMode,'layout_transfer');
+  assert.match(ctx.job.plan.items[0].newComposition,/标题顶部/);
+  assert.equal(ctx.job.plan.items[0].status,'completed',ctx.job.plan.items[0].error);
+  assert.equal(ctx.project.assets.at(-1).source.parentAssetId,assetId);
+ }finally{ctx.close()}
+});

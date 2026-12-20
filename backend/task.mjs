@@ -61,7 +61,7 @@ export function parsePlan(message,job,project){
  if(mode==='conversation')return {version:1,revisionOf:null,createdAt:new Date().toISOString(),mode,items:[]};
  if(!Array.isArray(parsed.items)||!parsed.items.length||parsed.items.length>24)throw Error('交付计划数量无效');
  const selected=new Set(job.selection||[]);
- for(const id of [...selected])for(const inherited of project.assets.find(a=>a.id===id)?.source?.referenceIds||[])selected.add(inherited);
+ for(const id of withSources(materialCatalog(project),[...selected]))selected.add(id);
  const available=new Set([...selected].filter(id=>project.uploads.some(u=>u.id===id)||project.assets.some(a=>a.id===id)));
  const roles=parsed.decision?.materialRoles;
  const assigned=Array.isArray(roles?.productIds)?roles.productIds:[];
@@ -89,7 +89,7 @@ export function parsePlan(message,job,project){
  const aspectRatio=requestedRatio||plannedRatio||null;
  const items=parsed.items.map((item,index)=>({id:randomUUID(),order:index+1,purpose:trim(item.purpose,100)||`作品 ${index+1}`,sellingPoint:trim(item.sellingPoint,200),designIntent:trim(item.designIntent,300),copyDirection:trim(item.copyDirection,300),visualDirection:trim(item.visualDirection,300),newComposition:trim(item.newComposition,300),newScene:trim(item.newScene,160),newCamera:trim(item.newCamera,160),aspectRatio,referenceIds:[...new Set([...productIds,...(Array.isArray(item.referenceIds)?item.referenceIds:job.selection||[])].filter(id=>available.has(id)))],targetAssetId:resolveTarget(item),status:'pending',assetId:null,error:null}));
  for(const [index,item] of items.entries()){
-  if(mode==='edit')item.newComposition=item.newCamera=item.newScene='';
+  if(mode==='edit'&&parsed.designMode!=='layout_transfer')item.newComposition=item.newCamera=item.newScene='';
   const deps=parsed.items[index].dependsOn;
   if(deps!=null){
    if(!Array.isArray(deps)||deps.some(n=>!Number.isInteger(n)||n<1||n>=item.order)||deps.length&&mode!=='generate')throw Error('依赖只能填写本轮已经排在前面的新图序号');
@@ -104,7 +104,7 @@ export function parsePlan(message,job,project){
   item.referenceIds=item.referenceIds.filter(id=>id!==item.targetAssetId);
   item.referenceUses=Array.isArray(uses)?uses.filter(r=>item.referenceIds.includes(r?.id)&&typeof r.use==='string').map(r=>({id:r.id,use:trim(r.use,200)})):[];
  }
- const designMode=mode==='edit'?'local_edit':
+ const designMode=mode==='edit'?(parsed.designMode==='layout_transfer'?'layout_transfer':'local_edit'):
   ['original','style_extension','layout_transfer'].includes(parsed.designMode)?parsed.designMode:
   styleExtension(job.text)?'style_extension':'original'; // legacy plans
  if(designMode==='style_extension'){
@@ -417,7 +417,7 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
   const style=plan.designMode==='style_extension'&&plan.styleAnalysis?`\n风格分析（只迁移抽象特征）：${JSON.stringify(plan.styleAnalysis)}`:'';
   const child={...job,originalText:item.aspectRatio?`最终画幅 ${item.aspectRatio}`:job.text,text:`用户原始需求：${job.text}\n本张作品用途：${item.purpose}\n核心卖点：${item.sellingPoint||'按真实产品信息呈现'}\n设计意图：${item.designIntent||'按本张用途决定信息层级'}\n文字方向：${item.copyDirection||'根据本张用途与已知事实判断是否需要文字'}\n整套交付规格：${JSON.stringify(plan.deliverySpec||{})}\n视觉方向：${item.visualDirection}${style}\n本张调整范围：${executionDirection(plan,item)}\n${item.aspectRatio?`最终画幅比例：${item.aspectRatio}。` : ''}请只处理这一张图片，保留用户明确指定的画面和文字要求。`,selection:[...(item.targetAssetId?[item.targetAssetId]:[]),...(item.referenceIds.length?item.referenceIds:job.selection)],planItem:{id:item.id,order:item.order,referenceUses:item.referenceUses,referenceIds:item.referenceIds,purpose:item.purpose,sellingPoint:item.sellingPoint,designIntent:item.designIntent,copyDirection:item.copyDirection,visualDirection:item.visualDirection,newComposition:item.newComposition,newScene:item.newScene,newCamera:item.newCamera,styleAnalysis:plan.styleAnalysis,designMode:plan.designMode,styleExtension:plan.designMode==='style_extension',targetAssetId:item.targetAssetId},canvasSlot:item.canvasSlot,batchId:plan.batchId,usage:job.usage};
   child.taskContext=shared.task;
-  child.requiredReferences=plan.mode==='generate'?item.referenceIds.filter(id=>creativeTask?.productIds?.includes(id)||decision.materialRoles?.styleIds?.includes(id)||item.referenceUses?.some(r=>r.id===id)):[];
+  child.requiredReferences=plan.mode==='generate'||plan.designMode==='layout_transfer'?item.referenceIds.filter(id=>creativeTask?.productIds?.includes(id)||decision.materialRoles?.styleIds?.includes(id)||item.referenceUses?.some(r=>r.id===id)):[];
   const itemEmit=(type,text,detail={})=>{if(type==='generating')imageReserved.add(item.id);emit(type,text,{...detail,planItemId:item.id})};
   try{
    validateImageExecutionContext(project,child,item,dataDir);

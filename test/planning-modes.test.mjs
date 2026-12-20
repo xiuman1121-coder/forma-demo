@@ -31,3 +31,17 @@ test('仅在明确生图决策一致时展开嵌套的 mode 对象',async()=>{
  assert.equal(typeof parsePlanningJSON(JSON.stringify({...plan,items:[]})).mode,'object');
  assert.equal(typeof parsePlanningJSON(JSON.stringify({...plan,decision:{operation:'read'}})).mode,'object');
 });
+
+test('重排可追溯多次修改之前的原始参考且处理循环来源',async()=>{
+ const {materialCatalog,withSources}=await import('../backend/run-context.mjs');
+ const project={uploads:[{id:'product'},{id:'style'}],assets:[
+  {id:'portrait',source:{referenceIds:['product','style'],parentAssetId:'square'}},
+  {id:'square',source:{parentAssetId:'portrait'}},
+  {id:'latest',source:{parentAssetId:'square'}}
+ ]};
+ assert.deepEqual(new Set(withSources(materialCatalog(project),['latest'])),new Set(['latest','square','portrait','product','style']));
+ const plan=parsePlan({content:JSON.stringify({mode:'edit',designMode:'layout_transfer',items:[{targetAssetId:'latest',referenceIds:['product','style'],newComposition:'方版重新分配留白'}]})},{text:'重绘为1:1',selection:['latest']},project);
+ assert.deepEqual(plan.items[0].referenceIds,['product','style']);
+ assert.equal(plan.items[0].aspectRatio,'1:1');
+ assert.match(plan.items[0].newComposition,/重新分配/);
+});
