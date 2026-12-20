@@ -1,3 +1,5 @@
+import {downloadAssets} from './download.js';
+let downloadProgress='';
 import {snapMove} from './alignment.js';
 import {namedRefs,readableText} from './reference-names.js';
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -181,7 +183,7 @@ function positionSelectionToolbar(){
   outline.style.left=left-box.left+'px';outline.style.top=top-box.top+'px';outline.style.width=right-left+'px';outline.style.height=bottom-top+'px'}
 }
 const downloadLabel='<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>下载';
-function editor(){const toolbar=$('#editor');if(!selectedIds.size||state?.readOnly){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span><button type="button" id="download-selected" aria-label="下载已选作品">${downloadLabel}</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14m-9 4v7m4-7v7"/></svg>删除</button>`;$('#download-selected').onclick=()=>downloadSelected().catch(()=>$('#error').textContent='导出失败，请重试。');$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
+function editor(){const toolbar=$('#editor');if(!selectedIds.size||state?.readOnly){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span><button type="button" id="download-selected" aria-label="下载已选作品">${downloadLabel}</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14m-9 4v7m4-7v7"/></svg>删除</button>`;$('#download-selected').onclick=downloadSelected;if(downloadProgress)showDownloadProgress(downloadProgress);$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
 let toastTimer;
 async function changeCanvas(path,body={}){
  if(!state||active()||mutating||submitting||uploading||dragging)return;
@@ -199,10 +201,24 @@ async function changeCanvas(path,body={}){
  clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.hidden=true,5000);
 }
 function removeSelected(){if(selectedIds.size)return changeCanvas('remove-assets',{ids:[...selectedIds]})}
-function pngData(a){const v=a.versions.at(-1),im=new Image();im.src=v.image;return im.decode().then(()=>{const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;const ctx=c.getContext('2d');ctx.drawImage(im,0,0);const l=v.layer;if(l?.text){const size=l.size*c.width/1080;ctx.fillStyle=l.color;ctx.font=`600 ${size}px "PingFang SC",sans-serif`;ctx.textBaseline='top';let y=l.y*c.height/100;for(const paragraph of l.text.split('\n')){let line='';for(const char of paragraph){if(ctx.measureText(line+char).width>c.width*.9&&line){ctx.fillText(line,l.x*c.width/100,y);y+=size*1.25;line=''}line+=char}ctx.fillText(line,l.x*c.width/100,y);y+=size*1.25}}return c.toDataURL('image/png')})}
-function clickDownload(url,name,revoke=false){const link=document.createElement('a');link.href=url;link.download=name;link.hidden=true;document.body.append(link);link.click();link.remove();if(revoke)setTimeout(()=>URL.revokeObjectURL(url),60000)}
-async function exportImage(a){a=state.project.assets.find(item=>item.id===a.id)||a;const data=await pngData(a),result=await api('export',{projectId:state.project.id,id:a.id,data});clickDownload(result.url,a.title+'.png')}
-async function downloadSelected(){const assets=state.project.assets.filter(a=>selectedIds.has(a.id)),button=$('#download-selected');if(!assets.length||button?.disabled)return;if(button){button.disabled=true;button.textContent='正在准备下载…'}try{if(assets.length===1){await exportImage(assets[0]);return}const files=[];for(const [index,a] of assets.entries()){const data=await pngData(a),exported=await api('export',{projectId:state.project.id,id:a.id,data});const safeTitle=a.title.replace(/[\/:*?"<>|]/g,'_').slice(0,60)||'作品';files.push({id:a.id,url:exported.url,name:`${String(index+1).padStart(2,'0')}-${safeTitle}.png`})}const result=await api('export-selection',{projectId:state.project.id,files});clickDownload(result.url,`Forma-已选${files.length}张.zip`)}finally{if(button){button.disabled=false;button.innerHTML=downloadLabel}}}
+function showDownloadProgress(message){
+  downloadProgress=message;
+  const button=$('#download-selected');
+  if(!button)return;
+  button.disabled=!!message;
+  if(message)button.textContent=message;
+  else button.innerHTML=downloadLabel;
+  positionSelectionToolbar();
+}
+async function downloadSelected(){
+  const assets=state.project.assets.filter(a=>selectedIds.has(a.id));
+  if(!assets.length||downloadProgress)return;
+  $('#error').textContent='';
+  try{await downloadAssets(assets,showDownloadProgress)}
+  catch(error){$('#error').textContent=error instanceof TypeError?'下载失败，请检查网络后重试':error.message}
+  finally{showDownloadProgress('')}
+}
+
 
 function scrollMessagesToLatest(){requestAnimationFrame(()=>{if(view==='work')$('#messages').scrollTop=$('#messages').scrollHeight})}
 function setView(next){view=next;if(next==='work')homeProjectId='';document.body.classList.toggle('home-mode',next!=='work');$('#home').hidden=next!=='home';$('#workbench').hidden=next!=='work';$('#library').hidden=!['projects','materials'].includes(next);(next==='work'?$('#work-composer'):$('#home-composer')).append($('#composer'));document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('current',b.dataset.view===next));document.querySelectorAll('#recent [data-project]').forEach(b=>{const chosen=next==='work'&&b.dataset.project===state?.project.id;b.classList.toggle('active',chosen);if(chosen)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});if(state&&['projects','materials'].includes(next))renderLibrary();history.replaceState(null,'',next==='work'?'/studio#work':'/studio'+(next==='home'?'':'#'+next));positionSelectionToolbar();if(next==='work'){if(state)maybeFitPlan(state.project);scrollMessagesToLatest()}}
