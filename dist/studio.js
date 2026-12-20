@@ -98,17 +98,17 @@ function canvasPlaceholders(p){
   const slot=Number.isInteger(item.canvasSlot)?item.canvasSlot:p.assets.length+index;
   const failed=item.status==='failed'||job.status!=='running'||job.retryItemId&&job.retryItemId!==item.id;
   const ratio=/^[1-9]\d?:[1-9]\d?$/.test(item.aspectRatio)?item.aspectRatio.replace(':',' / '):'1 / 1';
-  return `<article class="art art-placeholder ${failed?'is-failed':''}" style="left:${80+(slot%4)*430}px;top:${Math.max(160,100+Math.floor(slot/4)*650)}px"><div class="art-title">${esc(item.purpose||`第 ${item.order} 张图片`)}</div><div class="art-placeholder-body" style="aspect-ratio:${ratio}">${failed?`<span>未完成</span><button type="button" data-retry-job="${esc(job.id)}" data-item="${esc(item.id)}" ${active()?'disabled':''} aria-label="重试第 ${item.order} 张">重试</button>`:`<span class="art-spinner" aria-hidden="true"></span>${item.status==='running'?'<span>生图中</span>':''}`}</div></article>`;
+  return `<article class="art art-placeholder ${failed?'is-failed':''}" style="left:${item.position?.x??80+(slot%4)*430}px;top:${item.position?.y??Math.max(160,100+Math.floor(slot/4)*650)}px"><div class="art-title">${esc(item.purpose||`第 ${item.order} 张图片`)}</div><div class="art-placeholder-body" style="aspect-ratio:${ratio}">${failed?`<span>未完成</span><button type="button" data-retry-job="${esc(job.id)}" data-item="${esc(item.id)}" ${active()?'disabled':''} aria-label="重试第 ${item.order} 张">重试</button>`:`<span class="art-spinner" aria-hidden="true"></span>${item.status==='running'?'<span>生图中</span>':''}`}</div></article>`;
  }).join('');
 }
 function maybeFitPlan(p){
  const job=p.jobs.at(-1),items=job?.plan?.items;
  if(view!=='work'||!items?.length||autoFittedJobId===job.id)return;
- const slots=items.filter(i=>!job.retryItemId||job.retryItemId===i.id).map(i=>i.canvasSlot).filter(Number.isInteger);
+ const slots=items.filter(i=>!job.retryItemId||job.retryItemId===i.id).filter(i=>Number.isInteger(i.canvasSlot));
  if(!slots.length)return;
  autoFittedJobId=job.id;
  if(job.retryItemId&&job.plan.revisionOf)return;
- const viewport=$('#viewport'),xs=slots.map(n=>80+n%4*430),ys=slots.map(n=>Math.max(160,100+Math.floor(n/4)*650));
+ const viewport=$('#viewport'),xs=slots.map(i=>i.position?.x??80+i.canvasSlot%4*430),ys=slots.map(i=>i.position?.y??Math.max(160,100+Math.floor(i.canvasSlot/4)*650));
  const left=Math.min(...xs),top=Math.min(...ys);
  const width=Math.max(...xs)-left+360,height=Math.max(...ys)-top+480;
  if(slots.length>1)scale=Math.max(.3,Math.min(scale,(viewport.clientWidth-48)/width,(viewport.clientHeight-64)/height));

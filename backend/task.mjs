@@ -1,3 +1,4 @@
+import {boxes,place} from './placement.mjs';
 import {offer,revisionOptions,bindDesignInputs} from './choices.mjs';
 import {windowUsage,boundRequest,isOverflow,checkVisualFiles} from './context-budget.mjs';
 import {memoryInstructions,updateMemory,memoryFor,relevantProfiles} from './design-memory.mjs';
@@ -427,6 +428,8 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
  const shared=executionContext(contextSnapshot,job,plan);
  let note='';let attempts=0;
  plan.batchId ||= job.id;
+ const occupied=boxes(project,dataDir);
+ for(const item of plan.items)if(item.status!=='completed')item.position=place(occupied,item.aspectRatio,item.position);
  const canvasStart=nextCanvasSlot(project);
  for(const [index,item] of plan.items.entries())item.canvasSlot ??=canvasStart+index;
  const dependsOnPriorImage=/(上一张|前一张|前一幅|前一版|上一幅|刚生成的图|先生成.{0,8}再)/;
@@ -448,7 +451,7 @@ export async function runTask({project,job,env,budget,dataDir,emit,persist,fetch
   }
   item.status='running';item.startedAt=new Date().toISOString();audit('plan_item_running',{planItemId:item.id,targetAssetId:item.targetAssetId,referenceIds:item.referenceIds});persist();emit('plan_item',`正在制作 ${item.order}/${plan.items.length}：${item.purpose}`,{itemId:item.id,status:'running'});
   const style=plan.designMode==='style_extension'&&plan.styleAnalysis?`\n风格分析（只迁移抽象特征）：${JSON.stringify(plan.styleAnalysis)}`:'';
-  const child={...job,originalText:item.aspectRatio?`最终画幅 ${item.aspectRatio}`:job.text,text:`用户原始需求：${job.text}\n本张作品用途：${item.purpose}\n核心卖点：${item.sellingPoint||'按真实产品信息呈现'}\n设计意图：${item.designIntent||'按本张用途决定信息层级'}\n文字方向：${item.copyDirection||'根据本张用途与已知事实判断是否需要文字'}\n整套交付规格：${JSON.stringify(plan.deliverySpec||{})}\n视觉方向：${item.visualDirection}${style}\n本张调整范围：${executionDirection(plan,item)}\n${item.aspectRatio?`最终画幅比例：${item.aspectRatio}。` : ''}请只处理这一张图片，保留用户明确指定的画面和文字要求。`,selection:[...(item.targetAssetId?[item.targetAssetId]:[]),...(item.referenceIds.length?item.referenceIds:job.selection)],planItem:{id:item.id,order:item.order,originalStyleIds:item.originalStyleIds,referenceUses:item.referenceUses,referenceIds:item.referenceIds,purpose:item.purpose,sellingPoint:item.sellingPoint,designIntent:item.designIntent,copyDirection:item.copyDirection,visualDirection:item.visualDirection,newComposition:item.newComposition,newScene:item.newScene,newCamera:item.newCamera,styleAnalysis:plan.styleAnalysis,designMode:plan.designMode,styleExtension:plan.designMode==='style_extension',targetAssetId:item.targetAssetId},canvasSlot:item.canvasSlot,batchId:plan.batchId,usage:job.usage};
+  const child={...job,originalText:item.aspectRatio?`最终画幅 ${item.aspectRatio}`:job.text,text:`用户原始需求：${job.text}\n本张作品用途：${item.purpose}\n核心卖点：${item.sellingPoint||'按真实产品信息呈现'}\n设计意图：${item.designIntent||'按本张用途决定信息层级'}\n文字方向：${item.copyDirection||'根据本张用途与已知事实判断是否需要文字'}\n整套交付规格：${JSON.stringify(plan.deliverySpec||{})}\n视觉方向：${item.visualDirection}${style}\n本张调整范围：${executionDirection(plan,item)}\n${item.aspectRatio?`最终画幅比例：${item.aspectRatio}。` : ''}请只处理这一张图片，保留用户明确指定的画面和文字要求。`,selection:[...(item.targetAssetId?[item.targetAssetId]:[]),...(item.referenceIds.length?item.referenceIds:job.selection)],planItem:{id:item.id,order:item.order,originalStyleIds:item.originalStyleIds,referenceUses:item.referenceUses,referenceIds:item.referenceIds,purpose:item.purpose,sellingPoint:item.sellingPoint,designIntent:item.designIntent,copyDirection:item.copyDirection,visualDirection:item.visualDirection,newComposition:item.newComposition,newScene:item.newScene,newCamera:item.newCamera,styleAnalysis:plan.styleAnalysis,designMode:plan.designMode,styleExtension:plan.designMode==='style_extension',targetAssetId:item.targetAssetId},position:item.position,canvasSlot:item.canvasSlot,batchId:plan.batchId,usage:job.usage};
   child.taskContext=shared.task;
   child.requiredReferences=plan.mode==='generate'||plan.designMode==='layout_transfer'?item.referenceIds.filter(id=>creativeTask?.productIds?.includes(id)||decision.materialRoles?.styleIds?.includes(id)||item.referenceUses?.some(r=>r.id===id)):[];
   const itemEmit=(type,text,detail={})=>{if(type==='generating')imageReserved.add(item.id);emit(type,text,{...detail,planItemId:item.id})};
