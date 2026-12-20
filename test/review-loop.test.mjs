@@ -46,3 +46,19 @@ test('历史压缩仍可定位首轮作品并保留最新原话',()=>{
  assert.equal(ctx.recentTurns.at(-1).sourceJobId,'29');
  assert.equal(windowUsage({prompt_tokens:300000}).inputPercent,30);
 });
+
+test('质检启用模型支持的低档推理并保留供应商错误',async()=>{
+ const events=[];
+ const item={status:'completed',order:1,assetId:'a'};
+ const job={id:'j',text:'检查商品',usage:[],plan:{items:[item]}};
+ const project={assets:[{id:'a',source:{jobId:'j'},versions:[{image:'/media/a.png'}]}],uploads:[],jobs:[job]};
+ const run=reviewer({dataDir:'.',env:{ZHIPU_API_KEY:'mock'},budget:{reserve(){},finish(){}},preview:async()=>Buffer.from('mock'),fetcher:async(url,options)=>{
+  const body=JSON.parse(options.body);
+  assert.equal(body.reasoning_effort,'low');
+  assert.equal(body.thinking.type,'enabled');
+  return new Response(JSON.stringify({error:{code:'1210',message:'模型参数错误'}}),{status:400});
+ }});
+ await run(project,job,()=>{},(stage,data)=>events.push({stage,...data}));
+ assert.equal(item.review.status,'unavailable');
+ assert.ok(events.some(e=>e.stage==='review_provider_error'&&e.code==='1210'&&e.message==='模型参数错误'));
+});
