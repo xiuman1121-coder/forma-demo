@@ -27,6 +27,8 @@ function showPrompt(el){
 }
 function runSummary(job){
  if(!job?.startedAt)return '';
+ if(job.routingDecision?.operation==='add_to_canvas')return '';
+ if(job.routingDecision?.operation==='split_layers')return job.status==='running'?'<div class="split-progress" role="status">正在拆分图层…</div>':'';
  const running=job.status==='running',items=job.plan?.items||[];
  const completed=items.filter(i=>i.status==='completed').length;
  const open=expandedRuns.get(job.id+'-'+job.status)??running;
@@ -98,6 +100,11 @@ function canvasSrc(url){return scale>1.25?url:previewSrc(url)}
 function attachmentMarkup(u){return u.kind==='document'?`<span class="file-tile">▤<small>${esc(u.label)}</small></span>`:`<img src="${localPreviews.get(u.id)||u.previewUrl||previewSrc(u.url)}" alt="${esc(u.label)}">`}
 function canvasPlaceholders(p){
  const job=p.jobs.at(-1);
+ if(job?.slot&&job.status==='running'&&job.routingDecision?.operation==='split_layers'){
+  const {x,y,ratio}=job.slot;
+  const source=p.assets.find(a=>a.id===job.originalId);
+  if(source)return `<article class="art art-placeholder split-pending" style="left:${x}px;top:${y}px;height:${54+358/ratio}px"><div class="split-wait"><img alt="" src="${esc(previewSrc(source.versions.at(-1).image))}"><span>正在拆分图层</span></div></article>`;
+ }
  if(!job?.plan?.items?.length||!['running','partial','failed','cancelled','pending'].includes(job.status))return '';
  return job.plan.items.map((item,index)=>{
   if(item.status==='completed'||p.assets.some(asset=>asset.id===item.assetId))return '';
@@ -110,7 +117,8 @@ function canvasPlaceholders(p){
  }).join('');
 }
 function maybeFitPlan(p){
- const job=p.jobs.at(-1),items=job?.plan?.items;
+ const job=p.jobs.at(-1);
+ const items=job?.slot&&job.routingDecision?.source==='home'?[{position:p.assets.find(a=>a.id===job.originalId)},{position:job.slot}]:job?.plan?.items;
  if(view!=='work'||!items?.length||autoFittedJobId===job.id)return;
  const slots=items.filter(i=>!job.retryItemId||job.retryItemId===i.id).filter(i=>i.position);
  if(!slots.length)return;
@@ -118,7 +126,7 @@ function maybeFitPlan(p){
  if(job.retryItemId&&job.plan.revisionOf)return;
  const viewport=$('#viewport'),xs=slots.map(i=>i.position.x),ys=slots.map(i=>i.position.y);
  const left=Math.min(...xs),top=Math.min(...ys);
- const width=Math.max(...xs)-left+360,height=Math.max(...ys)-top+480;
+ const width=Math.max(...xs)-left+360,height=Math.max(...ys)-top+(job.slot?54+358/job.slot.ratio:480);
  if(slots.length>1)scale=Math.max(.3,Math.min(scale,(viewport.clientWidth-48)/width,(viewport.clientHeight-64)/height));
  paintZoom();
  viewport.scrollLeft=Math.max(0,(left+width/2)*scale-viewport.clientWidth/2);
@@ -160,7 +168,25 @@ const placeholders=canvasPlaceholders(p);const planned=p.jobs.at(-1)?.plan?.item
 $('#send').disabled ||= !$('#prompt').value.trim()&&!refs.size;
 $('#recent').innerHTML=(state.projects||[]).slice(0,8).map(p=>`<button data-project="${p.id}" class="${view==='work'&&p.id===state.project.id?'active':''}" ${view==='work'&&p.id===state.project.id?'aria-current="page"':''} title="${esc(p.title||'未命名项目')}">${esc(p.title||'未命名项目')}</button>`).join('');if(view==='projects'||view==='materials')renderLibrary();
 const markup=p.assets.map(a=>{const v=a.versions.at(-1),l=v.layer;return `<article class="art ${selectedIds.has(a.id)?'selected':''} ${selectedIds.size>1?'multi-selection':''}" data-id="${a.id}" style="left:${a.x}px;top:${Math.max(160,a.y)}px"><div class="art-title">${esc(a.title)}</div><div class="picture"><img loading="lazy" decoding="async" data-original="${esc(v.image)}" src="${esc(canvasSrc(v.image))}" draggable="false"><div class="overlay" style="left:${l.x}%;top:${l.y}%;font-size:${l.size/3}px;color:${l.color}">${esc(l.text)}</div></div></article>`}).join('')+placeholders;
- if(!document.querySelector('.layer-stage,.splitting')&&(markup!==canvasMarkup||dragging||$('#canvas').querySelector('.selected'))){$('#canvas').innerHTML=markup;canvasMarkup=markup}
+ if(!document.querySelector('.layer-stage,.splitting')&&(markup!==canvasMarkup||dragging)){
+  const root=$('#canvas'),template=document.createElement('template');
+  template.innerHTML=markup;
+  const cards=new Map([...root.querySelectorAll('.art[data-id]')].map(card=>[card.dataset.id,card]));
+  const desired=[...template.content.children].map(next=>{
+   if(!next.dataset.id)return next;
+   const old=cards.get(next.dataset.id);
+   if(!old||old.querySelector('img').dataset.original!==next.querySelector('img').dataset.original)return next;
+   old.className=next.className;old.style.cssText=next.style.cssText;
+   old.querySelector('.art-title').textContent=next.querySelector('.art-title').textContent;
+   old.querySelector('.overlay').replaceWith(next.querySelector('.overlay'));
+   return old;
+  });
+  desired.forEach((card,index)=>{
+   if(root.children[index]!==card)root.insertBefore(card,root.children[index]||null);
+  });
+  while(root.children.length>desired.length)root.lastElementChild.remove();
+  canvasMarkup=markup;
+ }
  $('#canvas').style.height=Math.max(2400,...[...$('#canvas').children].map(card=>card.offsetTop+900))+'px';
  maybeFitPlan(p);positionSelectionToolbar()}
 function positionSelectionToolbar(){
@@ -213,12 +239,24 @@ async function openLayers(){
  const finish=()=>{
   layerMode=false;
   document.body.classList.remove('layer-mode');
-  render();editor();
+  renderReferences();editor();
   const next=afterLayers;afterLayers=null;
   if(next)queueMicrotask(next);
  };
  async function update(path,source,edits,data){
   if(projectId!==state.project.id||state.project.assets.find(a=>a.id===source.id)?.versions.at(-1).image!==source.versions.at(-1).image)throw Error('作品已更新，请重新打开图层');
+  if(path==='save-layers'){
+   const reply=await api(path,{id:source.id,projectId,expectedVersion:state.project.version,edits,data,compact:true});
+   state.project.version=reply.version;
+   if(state.revision===reply.previousRevision)last=state.revision=reply.revision;
+   source.versions.push(reply.saved);
+   if(source.versions.length>100)source.versions.shift();
+   const cover=state.projects.find(p=>p.id===projectId);
+   if(cover&&source===state.project.assets.at(-1))cover.cover=reply.saved.image;
+   const image=document.querySelector('.art.selected .picture img');
+   if(image){image.dataset.original=reply.saved.image;image.src=data}
+   return source;
+  }
   if(!await action(path,{id:source.id,edits,data}))throw Error($('#error').textContent||'操作失败');
   const result=state.project.assets.find(a=>a.id===state.layerAssetId);
   selected=result.id;selectedIds=new Set([selected]);
@@ -302,7 +340,33 @@ let librarySignature='';
 function renderLibrary(){
  const signature=JSON.stringify([state.projects,state.readOnly]);
  if(librarySignature===signature)return;
- librarySignature=signature;coverObserver.disconnect();$('#library-title').textContent='项目';$('#library-items').innerHTML=(state.projects||[]).map(p=>`<article class="project-card"><button class="project-open" data-project="${p.id}" title="${esc(p.title||'未命名项目')}"><span class="project-cover">${p.cover?`<img data-cover="${esc(p.cover)}${p.cover.startsWith('/media/')?'?thumb=1':''}" alt="" loading="lazy" decoding="async">`:`<span class="project-cover-empty">${esc((p.title||'未命名项目').slice(0,24))}</span>`}</span><span class="project-details"><strong>${esc(p.title||'未命名项目')}</strong></span></button><div class="project-footer"><time>${p.createdAt?projectDate.format(new Date(p.createdAt)):'创建时间未记录'}</time><details class="project-menu"><summary aria-label="${esc(p.title||'未命名项目')}的更多操作">···</summary><div class="project-menu-popover"><button type="button" ${state.readOnly?'disabled':''} data-delete="${p.id}">删除项目</button></div></details></div></article>`).join('');for(const img of document.querySelectorAll('[data-cover]'))coverObserver.observe(img);if(!$('#library-items').innerHTML)$('#library-items').innerHTML='<p class="library-empty">还没有项目，点击左侧“新建项目”开始创作。</p>'}
+ librarySignature=signature;coverObserver.disconnect();$('#library-title').textContent='项目';$('#library-items').innerHTML=(state.projects||[]).map(p=>`<article class="project-card"><button class="project-open" data-project="${p.id}" title="${esc(p.title||'未命名项目')}"><span class="project-cover">${p.cover?`<img data-cover="${esc(p.cover)}${p.cover.startsWith('/media/')?'?thumb=1':''}" alt="" loading="lazy" decoding="async">`:`<span class="project-cover-empty">${esc((p.title||'未命名项目').slice(0,24))}</span>`}</span><span class="project-details"><strong>${esc(p.title||'未命名项目')}</strong></span></button><div class="project-footer"><time>${p.createdAt?projectDate.format(new Date(p.createdAt)):'创建时间未记录'}</time><details class="project-menu"><summary aria-label="${esc(p.title||'未命名项目')}的更多操作">···</summary><div class="project-menu-popover"><button type="button" data-rename="${p.id}">重命名</button><button type="button" ${state.readOnly?'disabled':''} data-delete="${p.id}">删除项目</button></div></details></div></article>`).join('');for(const img of document.querySelectorAll('[data-cover]'))coverObserver.observe(img);if(!$('#library-items').innerHTML)$('#library-items').innerHTML='<p class="library-empty">还没有项目，点击左侧“新建项目”开始创作。</p>'}
+const renameDialog=$('#rename-project'),renameInput=$('#rename-title');
+document.addEventListener('click',e=>{
+ const id=e.target.closest('[data-rename]')?.dataset.rename;
+ if(!id)return;
+ const project=state.projects.find(p=>p.id===id);
+ if(!project)return;
+ e.target.closest('details').open=false;
+ renameDialog.dataset.id=id;
+ renameDialog.dataset.previous=renameInput.value=project.title||'';
+ $('#rename-error').textContent='';
+ renameDialog.showModal();renameInput.select();
+});
+$('#rename-cancel').onclick=()=>renameDialog.close();
+$('#rename-form').onsubmit=async e=>{
+ e.preventDefault();
+ const title=renameInput.value.trim();
+ if(!title){$('#rename-error').textContent='项目名称不能为空';return}
+ const button=$('#rename-submit');
+ if(button.disabled)return;
+ button.disabled=true;
+ try{
+  const result=await api('rename',{projectId:state.project.id,id:renameDialog.dataset.id,previousTitle:renameDialog.dataset.previous,title});
+  epoch++;state=result;last=result.revision;renameDialog.close();render();
+ }catch(error){$('#rename-error').textContent=error.message}
+ finally{button.disabled=false}
+};
 function requestDelete(id){const project=state.projects?.find(p=>p.id===id);if(!project)return;document.querySelectorAll('.project-menu[open]').forEach(menu=>menu.open=false);pendingDeleteId=id;$('#delete-project-name').textContent=project.title||'未命名项目';$('#delete-confirm').showModal()}
 async function deleteProject(id){if(active()){$('#error').textContent='请先等待当前创作完成。';return}if(!await action('delete',{id}))return;deletedProjectId=id;showUndo($('#undo-delete'));if(view==='work')setView('projects');renderLibrary()}
 function hasProjectContent(){const p=state?.project;return !!p&&(!!p.messages.length||!!p.uploads.length||!!p.assets.length)}
@@ -579,10 +643,10 @@ $('#canvas').onpointerdown=e=>{
    art.onpointerup=art.onpointercancel=art.onpointermove=art.onlostpointercapture=null;clear();
    if(!move)return;
    dragging=false;suppressCanvasClick=true;setTimeout(()=>suppressCanvasClick=false,0);
-   if(ev.type!=='pointerup'||(!move.x&&!move.y)){render();return}
+   if(ev.type!=='pointerup'||(!move.x&&!move.y)){canvasMarkup='';render();return}
    selectedIds=new Set(ids);selected=art.dataset.id;syncSelection();
    const positions=group.map(r=>({id:r.id,x:r.left+move.x,y:r.top+move.y}));
-   if(!await action('move-assets',{positions}))render();
+   if(!await action('move-assets',{positions})){canvasMarkup='';render()}
    editor();
   };
   return;
@@ -619,6 +683,19 @@ setView(['work','projects','materials'].includes(location.hash.slice(1))?locatio
 $('#plan').addEventListener('click',async e=>{const id=e.target?.dataset?.job;if(!id||active()||mutating)return;await action('continue-plan',{jobId:id,requestId:crypto.randomUUID()})});
 
 
+function watchSplit(job){
+ const projectId=state.project.id;
+ async function tick(){
+  if(layerMode||view!=='work'||projectId!==state.project.id)return;
+  const current=state.project.jobs.at(-1);
+  if(current?.id!==job.id)return;
+  if(current.status==='running'){setTimeout(tick,500);return}
+  if(!current.resultId||!state.project.assets.some(a=>a.id===current.resultId))return;
+  selected=current.resultId;selectedIds=new Set([selected]);syncSelection();render();editor();
+  await openLayers();
+ }
+ requestAnimationFrame(tick);
+}
 import {mountWhiteProduct} from './white-product.js';
 mountWhiteProduct(async (photo,uploaded)=>{
  if(!state||uploading||submitting||mutating)throw Error('工作区正在加载，请稍后再试。');
@@ -634,13 +711,10 @@ mountWhiteProduct(async (photo,uploaded)=>{
    photo.uploadId=result.uploadedId;
   }
   uploaded();
-  state=photo.split?await api('run',{projectId:photo.projectId,requestId:photo.requestId,text:'把原图放到画布上',selection:[photo.uploadId]}):await api('white-product',{projectId:photo.projectId,photoId:photo.uploadId,requestId:photo.requestId});
+  state=await api(photo.split?'split-upload':'white-product',{projectId:photo.projectId,photoId:photo.uploadId,requestId:photo.requestId});
   sessionStorage.setItem('forma-current',state.project.id);
   last=state.revision;selected='';selectedIds.clear();autoFittedJobId='';
   loadDraft();$('#error').textContent='';render();editor();setView('work');
-  if(photo.split){
-   selected=state.project.assets[0].id;selectedIds=new Set([selected]);syncSelection();render();editor();
-   requestAnimationFrame(()=>openLayers());
-  }
+  if(photo.split)watchSplit(state.project.jobs.at(-1));
  }finally{mutating--}
 });

@@ -139,3 +139,18 @@ export function originalPlacement(text){
  const n=match[1]?.replace('两','二');
  return {operation:'add_to_canvas',count:n?Number(n)||'零一二三四五六七八九十'.indexOf(n):null};
 }
+
+// Resolve explicit entry points before interpreting prose. Only a user request
+// may select a local write. Planner output never grants these capabilities.
+export function routeRequest(path,request){
+ if(path==='/api/white-product')return {operation:'white_product'};
+ if(path==='/api/continue-plan')return {operation:'continue_plan'};
+ if(path==='/api/split-upload')return {operation:'split_layers',count:1,home:true};
+ if(path!=='/api/run'||request.answer)return {operation:'plan'};
+ const text=request.text;
+ if(typeof text!=='string')return {operation:'plan'};
+ const command=text.normalize('NFKC').replace(/[\s，,。！!、]/g,'');
+ if(/^(?:请|麻烦)?(?:帮我|给我)?(?:把|将)?(?:这张|这幅|上传的|这张上传的)?(?:图片|照片|图|海报)?(?:的)?(?:拆分|分离)(?:一下|成|为)?(?:这张图的|图片的|这张图片的|可编辑的?)?图层(?:吧)?$/.test(command))
+  return {operation:'split_layers',count:1};
+ return originalPlacement(text)||{operation:'plan'};
+}

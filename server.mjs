@@ -1,7 +1,7 @@
-import {originalPlacement} from './backend/routing.mjs';
-import {imageDimensions} from './backend/image-size.mjs';
+import {routeRequest} from './backend/routing.mjs';
+import {startCanvasTask,layeredCopy} from './backend/local-canvas.mjs';
 import {separate,editLayers} from './backend/layers.mjs';
-import {place,boxes} from './backend/placement.mjs';
+
 import {whiteProductPlan} from './backend/white-product.mjs';
 import {gzip} from 'node:zlib';
 import {configureNetwork,providerFetch} from './backend/network.mjs';
@@ -23,7 +23,7 @@ import {resolvePendingAction,transitionPendingAction} from './backend/pending-ac
 import {zipFiles} from './backend/zip.mjs';
 import {createAuth,loginPage,escapeHtml} from './backend/auth.mjs';
 const defaultBase=path.dirname(fileURLToPath(import.meta.url));
-export function createApp({base=defaultBase,dataDir=path.join(base,'.private'),env=readEnv(path.join(base,'.env.local')),port=4173,fetcher=fetch}={}){
+export function createApp({base=defaultBase,dataDir=path.join(base,'.private'),env=readEnv(path.join(base,'.env.local')),port=4173,fetcher=fetch,split=separate}={}){
 const root=path.join(base,'dist'),controllers=new Map();
 mkdirSync(path.join(dataDir,'media'),{recursive:true});
 const budget=new Budget(path.join(dataDir,'budget.json'),8000);
@@ -56,6 +56,7 @@ for(const job of state.jobs)if(job.status==='running'||job.status==='pending'&&!
    if(saved&&i.status!=='completed'&&j.error?.startsWith('服务重启')){i.status='completed';i.assetId=saved.id}
   }
   if(j.error?.startsWith('服务重启')){
+   if(j.routingDecision?.operation==='split_layers'&&!state.messages.some(m=>m.jobId===j.id&&m.role==='assistant'))state.messages.push({role:'assistant',jobId:j.id,text:'拆分因服务重启中断，原图已保留。请在画布上重新拆分。'});
    j.delivery=deliveryStatus(j);
    if(j.delivery.delivered){
     j.status=j.delivery.planned===j.delivery.delivered?'completed':'partial';
@@ -208,6 +209,11 @@ const server=http.createServer(async(req,res)=>{
    const active=state.jobs.find(j=>j.status==='running');
    if(b.expectedVersion&&b.expectedVersion!==state.version&&!['/api/cancel','/api/open','/api/new'].includes(p))return json(409,{error:'项目有新变化，已保留你的输入，请更新后再试'});
    if(p==='/api/cancel'){
+    if(active?.routingDecision?.operation==='split_layers'&&(!b.jobId||b.jobId===active.id)){
+     active.cancelled=true;active.status='cancelled';active.finishedAt=new Date().toISOString();
+     state.messages.push({role:'assistant',jobId:active.id,text:'已停止拆分，原图保留在画布上。'});
+     persist();return json(200,snapshot());
+    }
     if(active&&(!b.jobId||b.jobId===active.id)){active.cancelled=true;recordGeneration(active);for(const item of active.plan?.items||[])if(item.status==='running')item.status='pending';active.delivery=deliveryStatus(active);active.status=active.delivery.delivered?'partial':'cancelled';active.finishedAt=new Date().toISOString();const task=state.creativeTasks.find(item=>item.id===active.creativeTaskId);if(task)task.status=active.status;controllers.get(active.id)?.abort();if(active.pendingActionId){const {action}=resolvePendingAction(state,active.pendingActionId);if(action)transitionPendingAction(action,'failed',active.id,{reason:'cancelled'})}state.messages.push({role:'assistant',text:active.delivery.delivered?`已停止，已保存 ${active.delivery.delivered}/${active.delivery.planned} 张作品。`:'已停止。你可以修改需求后继续。',jobId:active.id});persist()}
     return json(200,snapshot());
    }
@@ -215,6 +221,16 @@ const server=http.createServer(async(req,res)=>{
     const target=p==='/api/new'?blank():store.find(b.id);
     if(!target)return json(404,{error:'项目不存在'});
     store.open(target);revision=randomUUID();return json(200,access(target).snapshot());
+   }
+   if(p==='/api/rename'){
+    const target=store.find(b.id);
+    if(!target)return json(404,{error:'项目不存在'});
+    const title=typeof b.title==='string'?b.title.trim():'';
+    if(!title||title.length>80||/[\x00-\x1f]/.test(title))return json(400,{error:'请输入 1 至 80 个字符的项目名'});
+    if((target.title||'')!==b.previousTitle)return json(409,{error:'项目名已被更新，请重新打开重命名窗口'});
+    target.title=title;
+    access(target).persist();
+    return json(200,snapshot());
    }
    if(p==='/api/delete'){
     const target=store.find(b.id);
@@ -245,9 +261,14 @@ const server=http.createServer(async(req,res)=>{
     }
     persist();return json(200,snapshot());
    }
-   if(p==='/api/run'||p==='/api/continue-plan'||p==='/api/white-product'){
+   if(p==='/api/run'||p==='/api/continue-plan'||p==='/api/white-product'||p==='/api/split-upload'){
+    const route=routeRequest(p,b);
+    if(route.home){
+     b.text='请保留上传的原图，拆分图层并创建一张可编辑副本。';
+     b.selection=[b.photoId];delete b.answer;
+    }
     let productPhoto;
-    if(p==='/api/white-product'){
+    if(route.operation==='white_product'){
      if(!b.requestId||typeof b.requestId!=='string')return json(400,{error:'缺少请求编号'});
      if(state.jobs.some(j=>j.requestId===b.requestId))return json(200,snapshot());
      productPhoto=state.uploads.find(u=>u.id===b.photoId&&u.kind==='image');
@@ -255,7 +276,7 @@ const server=http.createServer(async(req,res)=>{
      b.text='将随手拍的商品精修为一张 1:1 电商白底图，去除手部和杂物，保留商品原貌。';
      b.selection=[productPhoto.id];delete b.answer;
     }
-    const previousPlan=p==='/api/continue-plan'?state.jobs.find(j=>j.id===b.jobId&&j.plan?.items?.some(i=>i.status!=='completed')):null;
+    const previousPlan=route.operation==='continue_plan'?state.jobs.find(j=>j.id===b.jobId&&j.plan?.items?.some(i=>i.status!=='completed')):null;
     if(p==='/api/continue-plan'&&!previousPlan)throw Error('没有待继续的交付计划');
     if(previousPlan&&b.requestId&&state.jobs.some(job=>job.requestId===b.requestId))return json(200,snapshot());
     if(previousPlan&&state.jobs.some(j=>j.plan?.revisionOf===previousPlan.id))return json(409,{error:'该计划已继续，请刷新后查看最新进度'});
@@ -270,25 +291,10 @@ const server=http.createServer(async(req,res)=>{
     if(supplied.some(id=>!state.uploads.some(u=>u.id===id)&&!state.assets.some(a=>a.id===id)))throw Error('参考素材不存在，请重新添加');
     if(!previousPlan&&[...b.text.matchAll(/@图片(\d+)/g)].some(([,n])=>!supplied[Number(n)-1]))return json(400,{error:'引用的图片编号不存在，请用 @ 重新选择。'});
     const selection=supplied;
-    const placement=p==='/api/run'&&!b.answer&&originalPlacement(b.text);
-    if(placement){
-     const uploads=selection.map(id=>state.uploads.find(u=>u.id===id&&u.kind==='image'));
-     if(!uploads.length||uploads.some(u=>!u)||(placement.count!==null&&placement.count!==uploads.length))
-      return json(400,{error:'请附上要原样放入画布的图片，并确认张数与指令一致。'});
-     const added=[],occupied=boxes(state,dataDir);
-     for(const u of uploads){
-      const size=imageDimensions(readFileSync(path.join(dataDir,u.url.slice(1))));
-      const asset={id:randomUUID(),title:u.label||'原图',...place(occupied,size?size.width+':'+size.height:null),
-       source:{operation:'add_to_canvas',referenceIds:[u.id]},versions:[{image:u.url,layer:{text:'',x:8,y:12,size:56,color:'#ffffff'},at:new Date().toISOString()}]};
-      added.push(asset);
-     }
-     state.assets.push(...added);
-     rememberCanvas({ids:added.map(a=>a.id)});
-     state.title ||= b.text.slice(0,24);
-     state.messages.push({role:'user',text:b.text,attachments:uploads},{role:'assistant',text:'已将 '+added.length+' 张原图放到画布，图片内容保持不变。'});
-     state.jobs.push({id:randomUUID(),requestId:b.requestId,startedAt:new Date().toISOString(),finishedAt:new Date().toISOString(),selection,text:b.text,status:'completed',events:[],usage:[],routingDecision:{operation:'add_to_canvas',source:'local',allowedEffects:['asset_write']}});
-     persist();
-     return json(200,snapshot());
+    if(['add_to_canvas','split_layers'].includes(route.operation)){
+     startCanvasTask({state,dataDir,route,selection,text:b.text,requestId:b.requestId,split,
+      access:{persist,rememberCanvas},live:()=>server.listening&&store.find(state.id)===state});
+     return json(route.operation==='split_layers'?202:200,snapshot());
     }
     if(!env.ZHIPU_API_KEY)return json(400,{error:'尚未配置智谱 API Key'});
 
@@ -330,12 +336,10 @@ const server=http.createServer(async(req,res)=>{
     let result=asset;
     if(p==='/api/separate'){
      if(v.layers||v.layer?.text)throw Error('该作品已有编辑图层');
-     const layers=await separate(dataDir,v.image);
+     const layers=await split(dataDir,v.image);
      if(!layers)throw Error('未识别到独立主体或文字，请选择主体更清晰的作品');
      if(store.find(state.id)!==state||state.version!==b.expectedVersion)return json(409,{error:'画布已变化，请重新分离'});
-     result={id:randomUUID(),title:asset.title+' · 分层',...place(boxes(state,dataDir),layers.width+':'+layers.height),
-      source:{operation:'separate',parentAssetId:asset.id,assetIds:[asset.id],referenceIds:asset.source?.referenceIds||[]},
-      versions:[{image:v.image,layer:v.layer,layers,at:new Date().toISOString()}]};
+     result=layeredCopy(state,dataDir,asset,layers);
      state.assets.push(result);
      rememberCanvas({ids:[result.id]});
     }else{
@@ -344,7 +348,9 @@ const server=http.createServer(async(req,res)=>{
      writeFileSync(path.join(dataDir,image.slice(1)),bytes,{mode:0o600});
      versionAsset(asset,{layers,image});
     }
+    const previousRevision=revision;
     persist();
+    if(p==='/api/save-layers'&&b.compact===true)return json(200,{previousRevision,revision,version:state.version,saved:asset.versions.at(-1)});
     return json(200,{...snapshot(),layerAssetId:result.id});
    }
    if(p==='/api/export'){

@@ -212,7 +212,7 @@ export async function layerEditor(current,host,save,exit){
    if(drag)return;
    saving=true;
    const sent=revision;
-   status.hidden=false;status.textContent='同步中';
+   status.hidden=true;status.textContent='';
    try{
     if(!copy.hidden)paint(true);
     const data=canvas.toDataURL('image/jpeg',.97);

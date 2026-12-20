@@ -236,3 +236,11 @@ aside{background:white;border-color:var(--line);padding:14px 16px 16px}
 #work-composer #uploads .canvas-ref img{flex:none;width:20px;height:20px;border-radius:4px}
 #work-composer #uploads .canvas-ref+button[data-remove]{top:5px;right:2px;background:transparent;color:var(--secondary);border:none;height:20px;width:20px}
 #work-composer #uploads .canvas-ref+button[data-remove]:hover{background:var(--hover);color:var(--ink)}
+.project-menu-popover button[data-rename]{color:var(--ink)}
+#rename-project{width:min(380px,calc(100vw - 36px));padding:24px;border:1px solid var(--line);border-radius:16px;color:var(--ink);box-shadow:0 20px 60px #2222}
+#rename-project::backdrop{background:#18181b55}
+#rename-heading{margin:0 0 16px;font-size:17px}
+#rename-title{width:100%;padding:10px 12px;font:inherit;border:1px solid #ccc;border-radius:9px}
+#rename-error{color:#ae3527;margin:8px 0 16px}
+#rename-submit{color:white;background:#19191b}
+.split-progress{font-size:13px;color:#666;padding-block:12px}
