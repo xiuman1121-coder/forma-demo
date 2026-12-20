@@ -18,10 +18,12 @@ test('入口优先于文字，含额外修改的命令交给规划',()=>{
   ['white-product',{text:'拆分图层'},'white_product']
  ])assert.equal(routeRequest('/api/'+path,b).operation,expected);
 });
-async function setup(t,port){
+async function setup(t,port,history=[]){
  const dir=mkdtempSync(path.join(tmpdir(),'forma-route-'));
  const source={id:'u',url:'/media/a.png',label:'海报.png',kind:'image'};
- const state={id:'p',title:'',jobs:[],messages:[],assets:[],uploads:[source]};
+ const state={id:'p',title:'',jobs:history.map((_,i)=>({id:String(i),status:'completed',routingDecision:{operation:'read'}})),
+  messages:history.flatMap((attachments,i)=>[{role:'user',jobId:String(i),text:'看看素材',attachments},{role:'assistant',text:'看完了'}]),
+  assets:[],uploads:history.length?[source,{...source,id:'v',label:'第二张.png'}]:[source]};
  writeFileSync(path.join(dir,'project.json'),JSON.stringify({...state,archived:[{...state,id:'q',title:'旧项目'}]}));
  let done;
  const server=createApp({dataDir:dir,env:{},port,split:()=>new Promise(resolve=>{done=resolve})});
@@ -77,4 +79,26 @@ test('取消拆分后即使识别结果迟到，也不生成副本或写入成�
  assert.equal(result.project.assets.length,1);
  assert.equal(result.project.jobs[0].status,'cancelled');
  assert.match(result.project.messages.at(-1).text,/已停止拆分/);
+});
+
+test('素材分析后空选区放图只沿用本项目上一轮发出的图片',async t=>{
+ const {api}=await setup(t,4954,[[{id:'u'}]]);
+ const body={text:'帮我放到画布上。',selection:[],requestId:'place'};
+ const result=await api('run',body);
+ assert.equal(result.status,200);
+ assert.deepEqual(result.project.assets.map(a=>a.title),['海报.png']);
+ assert.equal((await api('run',body)).project.assets.length,1);
+ const explicit=await api('run',{...body,requestId:'other',selection:['v']});
+ assert.equal(explicit.project.assets.at(-1).title,'第二张.png');
+});
+test('上一轮多图保持发送顺序，数量不符不写入',async t=>{
+ const {api}=await setup(t,4955,[[{id:'v'},{id:'u'}]]);
+ const result=await api('run',{text:'把一张图放到画布',requestId:'one'});
+ assert.equal(result.status,400);
+ const all=await api('run',{text:'放到画布上',requestId:'all'});
+ assert.deepEqual(all.project.assets.map(a=>a.title),['第二张.png','海报.png']);
+});
+test('不越过无附件的上一轮查找旧上传',async t=>{
+ const {api}=await setup(t,4956,[[{id:'u'}],[]]);
+ assert.equal((await api('run',{text:'放到画布上',requestId:'none'})).status,400);
 });

@@ -14,6 +14,18 @@ export function layeredCopy(project,dataDir,asset,layers){
 export function startCanvasTask({state,dataDir,route,selection,requestId,text,access,split,live}){
  const {persist,rememberCanvas}=access;
  const splitting=route.operation==='split_layers';
+ // Resolve only a direct follow-up. Unsent uploads and earlier projects
+ // must never supply implicit inputs to a canvas write.
+ if(route.operation==='add_to_canvas'&&!selection.length){
+  const previous=state.messages.findLast(m=>m.role==='user');
+  const job=previous&&state.jobs.find(j=>j.id===previous.jobId);
+  const attachments=previous?.attachments||[];
+  if(job?.status==='completed'&&job.routingDecision?.operation!=='add_to_canvas'&&
+     job.routingDecision?.operation!=='split_layers'&&!job.plan?.items?.length){
+   const images=attachments.map(a=>state.uploads.find(u=>u.id===a.id));
+   if(images.every(Boolean))selection=[...new Set(images.filter(u=>u.kind==='image').map(u=>u.id))];
+  }
+ }
  const uploads=selection.map(id=>state.uploads.find(u=>u.id===id&&u.kind==='image'));
  const existing=splitting&&!route.home&&selection.length===1&&state.assets.find(a=>a.id===selection[0]);
  if(!selection.length||route.count!=null&&route.count!==selection.length||!existing&&uploads.some(u=>!u))
