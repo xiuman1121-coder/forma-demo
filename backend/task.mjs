@@ -86,7 +86,7 @@ export function parsePlan(message,job,project){
  const requestedRatio=requestedImageSize(job.text)?.ratio||null;
  const plannedRatio=trim(parsed.deliverySpec?.aspectRatio,8);
  if(plannedRatio&&!imageSizeForRatio(plannedRatio))throw Error('交付计划中的画幅比例无效');
- const aspectRatio=requestedRatio||plannedRatio||null;
+ const aspectRatio=plannedRatio||requestedRatio||null;
  const items=parsed.items.map((item,index)=>({id:randomUUID(),order:index+1,purpose:trim(item.purpose,100)||`作品 ${index+1}`,sellingPoint:trim(item.sellingPoint,200),designIntent:trim(item.designIntent,300),copyDirection:trim(item.copyDirection,300),visualDirection:trim(item.visualDirection,300),newComposition:trim(item.newComposition,300),newScene:trim(item.newScene,160),newCamera:trim(item.newCamera,160),aspectRatio,referenceIds:[...new Set([...productIds,...(Array.isArray(item.referenceIds)?item.referenceIds:job.selection||[])].filter(id=>available.has(id)))],targetAssetId:resolveTarget(item),status:'pending',assetId:null,error:null}));
  for(const [index,item] of items.entries()){
   if(mode==='edit'&&parsed.designMode!=='layout_transfer')item.newComposition=item.newCamera=item.newScene='';
@@ -96,7 +96,26 @@ export function parsePlan(message,job,project){
    item.dependsOn=[...new Set(deps)];
    if(item.referenceIds.length+item.dependsOn.length>IMAGE_INPUT_LIMIT)throw Error('依赖与参考图总数超过模型限制');
   }
-  const uses=parsed.items[index].referenceUses;
+  let uses=parsed.items[index].referenceUses;
+  if(mode==='edit'&&parsed.designMode==='layout_transfer'){
+   const seen=new Set();
+   let asset=project.assets.find(a=>a.id===item.targetAssetId);
+   while(asset&&!seen.has(asset.id)){
+    seen.add(asset.id);
+    const source=asset.source;
+    const prior=project.jobs?.find(j=>j.id===source?.jobId)?.routingDecision?.materialRoles;
+    if(prior?.styleIds?.length){
+     const original=prior.styleIds.filter(id=>source.referenceIds?.includes(id)&&project.uploads.some(u=>u.id===id));
+     if(!styles.length&&original.length===1&&(!assigned.length||assigned.some(id=>prior.productIds?.includes(id)))){
+      item.referenceIds=[...new Set([...item.referenceIds,...original])];
+      uses=Array.isArray(uses)?[...uses]:[];
+      if(!uses.some(u=>u?.id===original[0]))uses.push({id:original[0],use:'最初版式参考，核对模块数量和内容，以本轮修改为准'});
+     }
+     break;
+    }
+    asset=source?.parentAssetId&&project.assets.find(a=>a.id===source.parentAssetId);
+   }
+  }
   if(mode==='generate'&&roles){
    const required=[...styles.filter(id=>styles.length===1||item.referenceIds.includes(id)),...(Array.isArray(uses)?uses.map(u=>u?.id):[])].filter(id=>job.selection.includes(id)&&available.has(id));
    item.referenceIds=[...new Set([...item.referenceIds,...required])];

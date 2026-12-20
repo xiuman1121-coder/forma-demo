@@ -21,5 +21,18 @@ export function nextCanvasSlot(project){
   const col=Math.max(0,Math.min(3,Math.round(((asset.x||80)-80)/430)));
   next=Math.max(next,row*4+col+1);
  }
+ // Reserve a clear suffix of the grid even after cards were dragged off-grid.
+ for(const a of project.assets){
+  const top=Math.max(160,a.y||100);
+  const ratio=project.jobs?.find(j=>j.id===a.source?.jobId)?.plan?.deliverySpec?.aspectRatio;
+  const [w,height]=(ratio||'3:4').split(':').map(Number);
+  const h=52+360*(height/w||4/3);
+  for(let row=Math.max(0,Math.floor((top-100)/650));row<=Math.floor((top+h+20-100)/650);row++){
+   if(Math.max(160,100+row*650)>=top+h+20)continue;
+   for(let col=0;col<4;col++){
+    if(Math.abs((a.x??80)-(80+430*col))<380)next=Math.max(next,row*4+col+1);
+   }
+  }
+ }
  return next;
 }

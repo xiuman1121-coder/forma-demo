@@ -45,3 +45,15 @@ test('重排可追溯多次修改之前的原始参考且处理循环来源',asy
  assert.equal(plan.items[0].aspectRatio,'1:1');
  assert.match(plan.items[0].newComposition,/重新分配/);
 });
+
+test('重绘为 1:1，不要 3:4，继承原始版式及商品',()=>{
+ const project={jobs:[{id:'old',routingDecision:{materialRoles:{productIds:['cup'],styleIds:['poster']}}}],assets:[{id:'first',source:{jobId:'old',referenceIds:['cup','poster']}}],uploads:[{id:'cup'},{id:'poster'}]};
+ const plan=parsePlan({content:JSON.stringify({mode:'edit',designMode:'layout_transfer',deliverySpec:{aspectRatio:'1:1'},items:[{targetAssetId:'first',referenceIds:['cup']}]})},{text:'重绘成 1:1 的，我不要 3:4 的',selection:['first']},project);
+ assert.equal(plan.items[0].aspectRatio,'1:1');
+ assert.deepEqual(plan.items[0].referenceIds,['cup','poster']);
+});
+test('拖动首图后下一张避开已占位置',async()=>{
+ const {nextCanvasSlot}=await import('../backend/core.mjs');
+ assert.equal(nextCanvasSlot({assets:[{x:273.45,y:160}]}),2);
+ assert.equal(nextCanvasSlot({assets:[{x:80,y:160}]}),1);
+});

@@ -12,7 +12,10 @@ export const imageSizeForRatio=ratio=>dimensions[ratio]||null;
 
 export function requestedImageSize(text){
  const matches=[...String(text||'').matchAll(/(?:^|[^\d])(?:1\s*[:：]\s*1|4\s*[:：]\s*3|3\s*[:：]\s*4|16\s*[:：]\s*9|9\s*[:：]\s*16|3\s*[:：]\s*2|2\s*[:：]\s*3)(?!\d)/g)];
- const ratio=matches.at(-1)?.[0].replace(/[^\d:：]/g,'').replace('：',':')||null;
+ // Multiple ratios can describe source, rejected and desired formats. Planning resolves them.
+ const ratios=new Set(matches.map(m=>m[0].replace(/[^\d:：]/g,'').replace('：',':')));
+ if(ratios.size!==1)return null;
+ const [ratio]=ratios;
  return ratio?{ratio,size:dimensions[ratio]}:null;
 }
 
