@@ -1,3 +1,4 @@
+import {whiteProductPlan} from './backend/white-product.mjs';
 import {gzip} from 'node:zlib';
 import {configureNetwork,providerFetch} from './backend/network.mjs';
 import {resolveChoice} from './backend/choices.mjs';
@@ -240,7 +241,16 @@ const server=http.createServer(async(req,res)=>{
     }
     persist();return json(200,snapshot());
    }
-   if(p==='/api/run'||p==='/api/continue-plan'){
+   if(p==='/api/run'||p==='/api/continue-plan'||p==='/api/white-product'){
+    let productPhoto;
+    if(p==='/api/white-product'){
+     if(!b.requestId||typeof b.requestId!=='string')return json(400,{error:'缺少请求编号'});
+     if(state.jobs.some(j=>j.requestId===b.requestId))return json(200,snapshot());
+     productPhoto=state.uploads.find(u=>u.id===b.photoId&&u.kind==='image');
+     if(!productPhoto||state.uploads.length!==1||state.jobs.length||state.assets.length||state.messages.length)return json(400,{error:'请在独立项目中选择一张商品照片'});
+     b.text='将随手拍的商品精修为一张 1:1 电商白底图，去除手部和杂物，保留商品原貌。';
+     b.selection=[productPhoto.id];delete b.answer;
+    }
     const previousPlan=p==='/api/continue-plan'?state.jobs.find(j=>j.id===b.jobId&&j.plan?.items?.some(i=>i.status!=='completed')):null;
     if(p==='/api/continue-plan'&&!previousPlan)throw Error('没有待继续的交付计划');
     if(previousPlan&&b.requestId&&state.jobs.some(job=>job.requestId===b.requestId))return json(200,snapshot());
@@ -259,6 +269,11 @@ const server=http.createServer(async(req,res)=>{
     const selection=supplied;
     const job={startedAt:new Date().toISOString(),id:randomUUID(),requestId:b.requestId,text:b.text,explicitSelection:[...(previousPlan?.explicitSelection||selection)],selection,status:'pending',events:[],usage:[],technicalStatus:'pending',qualityStatus:'not_evaluated'};
     if(verified){job.confirmedChoice=verified.confirmedChoice;state.jobs.at(-1).choice.picked=b.answer.id}
+    if(productPhoto){
+     productPhoto.role='product';
+     state.title='商品白底图 · '+productPhoto.label.replace(/\.[^.]+$/,'').slice(0,30);
+     job.plan=whiteProductPlan(productPhoto);
+    }
     if(previousPlan){job.plan=revisePlan(previousPlan.plan,[],previousPlan.id);
      if(b.itemId){
       job.retryItemId=b.itemId;

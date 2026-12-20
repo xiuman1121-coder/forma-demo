@@ -5,7 +5,7 @@ let automatic=new Set();
 let canvasMarkup='',state,selected='',selectedIds=new Set(),refs=new Set(),scale=1,last='',dragging=false,suppressCanvasClick=false,view='home',homeProjectId='',uploading=false,submitting=false,stopping=false,epoch=0,mutating=0,refreshFailures=0,authRedirecting=false,deletedProjectId='',pendingDeleteId='',autoFittedJobId='';
 function checkSession(response){if(response.status===401){if(!authRedirecting){authRedirecting=true;location.replace('/login?expired=1')}throw Error('登录已过期，请重新登录')}return response}
 async function api(path,body){const r=checkSession(await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}));if(r.status===204)return null;const data=await r.json();if(!r.ok)throw Error(data.error||'请求失败');return data}
-async function apiImage(file,preview){if(preview.size>1024*1024)preview=new Blob();const r=checkSession(await fetch('/api/upload-image',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Forma-Compact':'1','X-Forma-Project-Id':state.project.id,'X-Forma-File-Name':encodeURIComponent(file.name),'X-Forma-Image-Type':file.type,'X-Forma-Preview-Bytes':String(preview.size)},body:new Blob([preview,file])}));const data=await r.json();if(!r.ok)throw Error(data.error||'上传失败');return data}
+async function apiImage(file,preview,projectId=state.project.id){if(preview.size>1024*1024)preview=new Blob();const r=checkSession(await fetch('/api/upload-image',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Forma-Compact':'1','X-Forma-Project-Id':projectId,'X-Forma-File-Name':encodeURIComponent(file.name),'X-Forma-Image-Type':file.type,'X-Forma-Preview-Bytes':String(preview.size)},body:new Blob([preview,file])}));const data=await r.json();if(!r.ok)throw Error(data.error||'上传失败');return data}
 function active(){return state?.readOnly||state?.project.jobs.some(j=>j.status==='running')}
 function elapsedLabel(job){
  const end=job.status==='running'?Date.now():Date.parse(job.finishedAt||job.events?.at(-1)?.at);
@@ -521,3 +521,26 @@ setView(['work','projects','materials'].includes(location.hash.slice(1))?locatio
 
 
 $('#plan').addEventListener('click',async e=>{const id=e.target?.dataset?.job;if(!id||active()||mutating)return;await action('continue-plan',{jobId:id,requestId:crypto.randomUUID()})});
+
+
+import {mountWhiteProduct} from './white-product.js';
+mountWhiteProduct(async (photo,uploaded)=>{
+ if(!state||uploading||submitting||mutating)throw Error('工作区正在加载，请稍后再试。');
+ saveDraft();epoch++;mutating++;
+ try{
+  if(!photo.projectId){
+   const created=await api('new',{projectId:state.project.id});
+   photo.projectId=created.project.id;
+  }
+  if(!photo.uploadId){
+   const file=await prepareImage(photo.file);
+   const result=await apiImage(file,new Blob(),photo.projectId);
+   photo.uploadId=result.uploadedId;
+  }
+  uploaded();
+  state=await api('white-product',{projectId:photo.projectId,photoId:photo.uploadId,requestId:photo.requestId});
+  sessionStorage.setItem('forma-current',state.project.id);
+  last=state.revision;selected='';selectedIds.clear();autoFittedJobId='';
+  loadDraft();$('#error').textContent='';render();editor();setView('work');
+ }finally{mutating--}
+});
