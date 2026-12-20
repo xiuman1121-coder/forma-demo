@@ -1,3 +1,4 @@
+import {gzip} from 'node:zlib';
 import {configureNetwork,providerFetch} from './backend/network.mjs';
 import {resolveChoice} from './backend/choices.mjs';
 import {reviewer} from './backend/review.mjs';
@@ -108,7 +109,19 @@ async function body(req){let data='';for await(const chunk of req){data+=chunk;i
 async function rawBody(req,limit){const chunks=[];let length=0;for await(const chunk of req){length+=chunk.length;if(length>limit)throw Error('图片请小于 8 MB');chunks.push(chunk)}return Buffer.concat(chunks,length)}
 function validImage(bytes,type){return type==='image/png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):type==='image/jpeg'?bytes[0]===255&&bytes[1]===216:type==='image/webp'&&bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP'}
 const server=http.createServer(async(req,res)=>{
- const json=(status,obj)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};
+ const json=(status,obj)=>{
+  const body=JSON.stringify(obj);
+  const headers={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',Vary:'Accept-Encoding'};
+  if(body.length>8192&&/(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding']||'')){
+   gzip(body,{level:2},(error,data)=>{
+    if(res.destroyed)return;
+    if(!error)headers['Content-Encoding']='gzip';
+    res.writeHead(status,headers);res.end(error?body:data);
+   });
+   return;
+  }
+  res.writeHead(status,headers);res.end(body);
+ };
  try{
   const allowedOrigins=[`http://127.0.0.1:${port}`,`http://localhost:${port}`,...(publicOrigin?[publicOrigin]:[])];
   if(!allowedOrigins.some(origin=>new URL(origin).host===req.headers.host))return json(403,{error:'访问域名不允许'});
