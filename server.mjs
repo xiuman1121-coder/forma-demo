@@ -1,3 +1,6 @@
+import {cropGrid} from './backend/crop.mjs';
+import {boxes,place} from './backend/placement.mjs';
+import {unlinkSync} from 'node:fs';
 import {routeRequest} from './backend/routing.mjs';
 import {startCanvasTask,layeredCopy} from './backend/local-canvas.mjs';
 import {separate,editLayers} from './backend/layers.mjs';
@@ -327,6 +330,28 @@ const server=http.createServer(async(req,res)=>{
      if(fetcher===fetch||env.FORMA_VISUAL_REVIEW==='1')review(state,job,()=>{if(server.listening&&store.find(state.id)===state){if(job.plan.items.some(i=>i.repair?.status==='accepted'))state.version=randomUUID();store.save(state);revision=randomUUID()}},trace);
      persist()});
     return json(202,snapshot());
+   }
+   if(p==='/api/crop-grid'){
+    if(active||b.expectedVersion!==state.version||b.projectId!==state.id)return json(409,{error:'请等待画布更新后重试'});
+    const asset=state.assets.find(a=>a.id===b.id),v=asset?.versions.at(-1);
+    if(!v||v.layer?.text)return json(400,{error:'请选择已合成的图片'});
+    const {rows,cols}=b;
+    if(!Number.isInteger(rows)||!Number.isInteger(cols)||rows<1||cols<1||rows*cols<2||rows*cols>24)return json(400,{error:'每次可切 2 至 24 张'});
+    const tiles=await cropGrid({dataDir,url:v.image,rows,cols,signal:AbortSignal.timeout(60000)});
+    if(store.find(state.id)!==state||state.version!==b.expectedVersion){
+     for(const tile of tiles)try{unlinkSync(path.join(dataDir,tile.url.slice(1)))}catch{}
+     return json(409,{error:'画布已变化，请重新切图'});
+    }
+    const occupied=boxes(state,dataDir);
+    const added=tiles.map(t=>({
+     id:randomUUID(),title:`第 ${t.row} 行 · 第 ${t.col} 列`,...place(occupied,t.width+':'+t.height),
+     source:{operation:'crop_grid',row:t.row,col:t.col,assetIds:[asset.id],parentAssetId:asset.id,referenceIds:asset.source?.referenceIds||[]},
+     versions:[{image:t.url,layer:{text:'',x:8,y:12,size:56,color:'#ffffff'},at:new Date().toISOString()}]
+    }));
+    const ids=added.map(a=>a.id);
+    state.assets.push(...added);
+    rememberCanvas({ids});persist();
+    return json(200,{...snapshot(),croppedIds:ids});
    }
    if(p==='/api/separate'||p==='/api/save-layers'){
     if(active||b.expectedVersion!==state.version||b.projectId!==state.id)return json(409,{error:'请等待画布更新后重试'});

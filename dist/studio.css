@@ -244,3 +244,19 @@ aside{background:white;border-color:var(--line);padding:14px 16px 16px}
 #rename-error{color:#ae3527;margin:8px 0 16px}
 #rename-submit{color:white;background:#19191b}
 .split-progress{font-size:13px;color:#666;padding-block:12px}
+#grid-cut{width:min(510px,94vw);padding:20px;border:1px solid var(--line);border-radius:20px;box-shadow:0 18px 70px #1112;color:var(--ink)}
+#grid-cut::backdrop{background:#15151855}
+#grid-cut header,#grid-cut form,#grid-cut label{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#grid-cut h2{font-size:17px;margin:0}
+#grid-cut header button{border:0;font-size:20px;padding:0 8px}
+#grid-cut .cut-stage{margin-top:16px;display:grid;place-items:center;padding:14px;background:#f5f5f7;border-radius:12px}
+#grid-cut .cut-stage>div{position:relative;max-width:100%}
+#grid-cut img{display:block;max-height:48vh;max-width:100%;width:auto}
+#grid-cut .cut-lines{position:absolute;inset:0;display:grid;overflow:hidden}
+#grid-cut i{outline:1px dashed white;box-shadow:0 0 0 1px #222a}
+#grid-cut p{color:#666;font-size:13px;margin:14px 0}
+#grid-cut form{flex-wrap:wrap}
+#grid-cut input{width:64px;font:inherit;padding:7px;border:1px solid var(--line);border-radius:8px}
+#grid-cut form button{background:#19191b;color:white;border:none;padding:10px 15px}
+#grid-cut form button:disabled{opacity:.45}
+#editor{max-width:calc(100% - 16px);flex-wrap:wrap}

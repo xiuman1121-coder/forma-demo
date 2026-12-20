@@ -35,7 +35,7 @@ export async function cropGrid({dataDir,url,rows=3,cols=3,signal}){
   await exec(process.platform==='darwin'?'swift':'python3',[script,input,String(rows),String(cols),...results.map(result=>path.join(dataDir,result.url.slice(1)))],{signal});
   for(const result of results){
    const output=path.join(dataDir,result.url.slice(1));
-   if(!existsSync(output)||statSync(output).size<100)throw Error('裁切文件未成功保存。');
+   if(!existsSync(output)||statSync(output).size<24)throw Error('裁切文件未成功保存。');
    const [actualWidth,actualHeight]=await imageSize(output,signal);
    if(actualWidth!==result.width||actualHeight!==result.height)throw Error(`第 ${result.row} 行第 ${result.col} 列裁切尺寸不正确。`);
   }

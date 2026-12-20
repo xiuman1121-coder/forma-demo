@@ -1,3 +1,4 @@
+import {gridCut} from './grid-cut.js';
 import {place} from './placement.js';
 import {layerEditor,measures} from './layers.js';
 import {downloadAssets} from './download.js';
@@ -287,7 +288,19 @@ async function openLayers(){
   await layerEditor(asset,host,(...args)=>update('save-layers',...args),finish);
  }catch(e){finish();$('#error').textContent=e.message}
 }
-function editor(){const toolbar=$('#editor');if(!selectedIds.size||state?.readOnly){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span>${selectedIds.size===1?`<button type="button" id="split-layers" ${active()?'disabled':''}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>拆分图层</button>`:''}<button type="button" id="download-selected" aria-label="下载已选作品">${downloadLabel}</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14m-9 4v7m4-7v7"/></svg>删除</button>`;if($('#split-layers'))$('#split-layers').onclick=openLayers;$('#download-selected').onclick=downloadSelected;if(downloadProgress)showDownloadProgress(downloadProgress);$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
+function openGridCut(){
+ const projectId=state.project.id,asset=state.project.assets.find(a=>selectedIds.has(a.id));
+ if(!asset||selectedIds.size!==1||active()||mutating||layerMode)return;
+ const image=asset.versions.at(-1).image;
+ gridCut(asset,async(rows,cols)=>{
+  if(state.project.id!==projectId||state.project.assets.find(a=>a.id===asset.id)?.versions.at(-1).image!==image)throw Error('原图已变化，请重新选择。');
+  if(!await action('crop-grid',{id:asset.id,rows,cols}))throw Error($('#error').textContent||'切图失败，请重试。');
+  const first=state.croppedIds[0];
+  selectedIds.clear();selected='';syncSelection();render();editor();
+  document.querySelector(`.art[data-id="${first}"]`)?.scrollIntoView({block:'nearest',inline:'nearest'});
+ });
+}
+function editor(){const toolbar=$('#editor');if(!selectedIds.size||state?.readOnly){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span>${selectedIds.size===1?`<button type="button" id="split-layers" ${active()?'disabled':''}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>拆分图层</button><button type="button" id="grid-cut-selected" ${active()?'disabled':''}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 3v18M3 12h18"/></svg>切图</button>`:''}<button type="button" id="download-selected" aria-label="下载已选作品">${downloadLabel}</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14m-9 4v7m4-7v7"/></svg>删除</button>`;if($('#split-layers'))$('#split-layers').onclick=openLayers;if($('#grid-cut-selected'))$('#grid-cut-selected').onclick=openGridCut;$('#download-selected').onclick=downloadSelected;if(downloadProgress)showDownloadProgress(downloadProgress);$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
 let toastTimer;
 function showUndo(toast){
  clearTimeout(toastTimer);
