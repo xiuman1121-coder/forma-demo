@@ -1,3 +1,4 @@
+import {whiteProductGuard} from './white-product.mjs';
 import {boxes,place} from './placement.mjs';
 import {windowUsage,boundRequest,isOverflow,checkVisualFiles} from './context-budget.mjs';
 import {rememberVisuals} from './design-memory.mjs';
@@ -225,6 +226,7 @@ export async function runAgent({project,job,stageAsset=()=>{},catalog=materialCa
      const textIntent=validateImageTextArgs(args,{allowPreserve:name==='edit_image'});
      const beforePrompt=args.prompt,traceMeta={};
      args.prompt=buildImagePrompt({modelPrompt:args.prompt,productIdentity:contextSnapshot?.designMemory?.product?.visible||job.planItem?.styleAnalysis?.productIdentity||job.taskContext?.productIdentity||'',textIntent,reflow:job.planItem?.designMode==='layout_transfer',traceMeta});
+     if(job.plan?.items?.some(i=>i.whiteProduct&&i.id===job.planItem?.id))args.prompt+="\n\n"+whiteProductGuard;
      if(finalSize)args.prompt+=`\n\n最终输出画幅：${finalSize.ratio}。`;
      trace('prompt_assembly',{planItemId:job.planItem?.id||null,beforePrompt,afterPrompt:args.prompt,replaced:beforePrompt!==args.prompt,sourceRevisionId:job.executionRevisionId||null,...traceMeta});
      if(name==='create_image'&&(typeof args.title!=='string'||!args.title.trim()||args.title.length>120))throw Error('作品标题必须是 1–120 字的非空文字，本张图片未生成。');

@@ -18,3 +18,24 @@ test('white product isolates one upload, with the same reference and size on ret
 test('white product rejects documents or missing photos',()=>{
  for(const input of [undefined,{kind:'document',id:'doc'},{kind:'image'}])assert.throws(()=>whiteProductPlan(input));
 });
+
+import {reviewer} from '../backend/review.mjs';
+test('white product review compares the bound photo without relying on project memory',async()=>{
+ const plan=revisePlan(whiteProductPlan({kind:'image',id:'photo'}),[],'previous');
+ Object.assign(plan.items[0],{status:'completed',assetId:'result'});
+ const job={id:'job',text:'白底图',usage:[],plan};
+ const project={uploads:[{id:'photo',url:'/media/in.webp'}],assets:[{id:'result',source:{jobId:'job'},versions:[{image:'/media/out.jpg'}]}]};
+ const seen=[];
+ let request;
+ const review=reviewer({dataDir:'/test',env:{ZHIPU_API_KEY:'test'},budget:{reserve(){},finish(){}},
+  preview:async file=>{seen.push(file);return Buffer.from('test')},
+  fetcher:async (_,options)=>{
+   request=options.body;
+   return Response.json({choices:[{message:{content:JSON.stringify({results:[{order:1,issues:[]}]})}}]});
+  }});
+ await review(project,job,()=>{});
+ assert.deepEqual(seen,['/test/media/in.webp','/test/media/out.jpg']);
+ assert.match(request,/接触阴影/);
+ assert.match(request,/刺绣/);
+ assert.equal(plan.items[0].review.status,'ok');
+});
