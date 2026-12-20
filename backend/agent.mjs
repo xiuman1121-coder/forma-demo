@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {validateLayer,versionAsset,nextCanvasSlot} from './core.mjs';
 import {IMAGE_MODEL,imageReserveFen} from './pricing.mjs';
 import {buildImagePrompt} from './prompt.mjs';
-import {requestedImageSize,imageSizeForRatio,matchesRequestedRatio} from './image-size.mjs';
+import {imageDimensions,requestedImageSize,imageSizeForRatio,matchesRequestedRatio} from './image-size.mjs';
 import {cropGrid} from './crop.mjs';
 import {permitsPaidImage,permitsEffect,requireEffect} from './routing.mjs';
 const obj=(properties,required=Object.keys(properties))=>({type:'object',properties:Object.fromEntries(Object.entries(properties).map(([key,value])=>[key,structuredClone(value)])),additionalProperties:false,required});
@@ -117,7 +117,19 @@ export async function runAgent({project,job,stageAsset=()=>{},catalog=materialCa
   if(index>=0)availableTools.splice(index,1);
  }
  const analysisInstruction=job.textDeliverable?'本轮需要交付文本分析、建议或设计方案。请观察所选图片，直接回答用户要求；无法从图中确认的事实应注明待确认。不要调用或承诺调用图像工具。保存摘要不等于交付分析。':job.clarificationQuestion?`本轮存在必要信息缺失。请明确询问这个阻塞问题：${job.clarificationQuestion}。不要只说稍后会分析。`:'';
- const messages=[{role:'system',content:instructions+'\n'+analysisInstruction},...history,{role:'user',content}];let imageAttempted=false,cropAttempted=false,missingToolCorrected=false,analysisCorrected=false,briefSaved=false,imagePromptCorrected=false;
+ const roles=job.routingDecision?.materialRoles;
+ const styles=new Set([...(roles?.styleIds||[]),...(job.planItem?.originalStyleIds||[])]);
+ const originals=new Set([...(roles?.productIds||[]),...productIds]);
+ const describeOnly=new Set();
+ if(job.planItem?.designMode==='layout_transfer'&&boundAspectRatio==='1:1'&&selected.some(id=>originals.has(id)&&!styles.has(id)&&id!==job.planItem.targetAssetId)){
+  for(const ref of chosen){
+   if(!styles.has(ref.id)||originals.has(ref.id)||!/^\/media\/[\w.-]+$/.test(ref.url))continue;
+   const size=imageDimensions(readFileSync(path.join(dataDir,ref.url.slice(1))));
+   if(size&&size.width!==size.height)describeOnly.add(ref.id);
+  }
+ }
+ const layoutGuide=describeOnly.size?'方版重新设计规则优先：版式样图仅供你观察，reference_ids 照填，但生图模型只看商品等非样图素材。不要引用样图编号。把背景渐变、光影方向、字体层级、特写数量与内容、留白和文案写成独立完整的方版指令。根据商品原图估算主体外接框高宽比，给出相符的画高、画宽占比。圆形特写用等直径，文字可放圈旁。禁止从样图继承未经证实的材质或性能。保留文案时将具体原句写入 prompt，排除已要求删除的文字。':'';
+ const messages=[{role:'system',content:instructions+'\n'+analysisInstruction+'\n'+layoutGuide},...history,{role:'user',content}];let imageAttempted=false,cropAttempted=false,missingToolCorrected=false,analysisCorrected=false,briefSaved=false,imagePromptCorrected=false;
  trace('agent_input',{planItemId:job.planItem?.id||null,taskType:job.taskType||null,contextSources:{projectBrief:!!context.brief,creativeTaskId:job.creativeTaskId||null,taskRevisionVersion:job.taskContext?.latestRevision?.version||null,confirmedRevisionId:job.taskContext?.confirmedRevisionId||null,historyCount:contextSnapshot?.recentTurns.length||history.length,sourceJobIds:contextSnapshot?.recentTurns.map(t=>t.sourceJobId)||[],selectedIds:effectiveSelection,selectedImageCount:chosen.filter(r=>r.kind!=='document').length,historicalVisualIds:historicalImages.length?historicalRefs.map(r=>r.id):[],planItem:!!job.planItem},messages,availableTools});
  for(let step=0;step<5;step++){
   check();
@@ -225,7 +237,8 @@ export async function runAgent({project,job,stageAsset=()=>{},catalog=materialCa
      const target=name==='edit_image'?project.assets.find(a=>a.id===args.asset_id):null;if(name==='edit_image'&&!target)throw Error('待修改作品不存在。');
      if(target&&referenceIds.includes(target.id))throw Error('待修改作品由 asset_id 指定，不要重复放入 reference_ids；本张图片未生成。');
      if(target&&referenceIds.length>=IMAGE_INPUT_LIMIT)throw Error('修改图片最多可额外引用九张图片；本张图片未生成。');
-     const validReferenceIds=referenceIds;
+     const validReferenceIds=referenceIds.filter(id=>!describeOnly.has(id));
+     if(describeOnly.size&&!validReferenceIds.some(id=>originals.has(id)))invalidImageText('方版重排需要在 reference_ids 中提供原商品图。');
      const inputRefs=validReferenceIds.map(id=>{const r=refs.find(r=>r.id===id);if(!r||r.kind==='document'||!effectiveSelection.includes(id))throw Error('请使用本轮已提供的真实参考素材 ID');return r.url}).map(fileData);
      if(target&&!(job.planItem?.designMode==='layout_transfer'&&inputRefs.length))inputRefs.unshift(fileData(refs.find(r=>r.id===target.id).url));
      check();const priceFen=imageReserveFen(env),reservation=budget.reserve(job.id,priceFen);try{audit('image_request',{planItemId:job.planItem?.id||null,tool:name,model:IMAGE_MODEL,prompt:args.prompt,targetAssetId:target?.id||null,referenceIds:validReferenceIds,referenceImageCount:inputRefs.length,reserveFen:priceFen})}catch(error){budget.finish(reservation,'released');throw error}imageAttempted=true;persist();emit('generating','正在生成一张图片');
@@ -246,7 +259,7 @@ export async function runAgent({project,job,stageAsset=()=>{},catalog=materialCa
       emit('image_timing','生图完成',{elapsedMs:Date.now()-requestStartedAt});
       trace('seedream_result',{elapsedMs:Date.now()-requestStartedAt,planItemId:job.planItem?.id||null,status:resp.status||200,ok:true,imageBytes:bytes.length,image,outputCount:data.data?.length||0});
       const canvasSlot=Number.isInteger(job.canvasSlot)?job.canvasSlot:nextCanvasSlot(project);
-      const asset={id:randomUUID(),title:target?(job.planItem?.purpose||`${target.title} · 修改图`):(args.title||'新作品'),x:80+(canvasSlot%4)*430,y:100+Math.floor(canvasSlot/4)*650,source:{jobId:job.id,planItemId:job.planItem?.id||null,batchId:job.batchId||null,planOrder:job.planItem?.order||null,operation:name,designMode:job.planItem?.designMode||null,textIntent,referenceIds:(target?validReferenceIds:referenceIds).filter(id=>project.uploads.some(u=>u.id===id)),assetIds:[...(target?[target.id]:[]),...referenceIds.filter(id=>project.assets.some(a=>a.id===id))],...(target?{parentAssetId:target.id,parentVersionIndex:target.versions.length-1}:{})},versions:[{image,layer:{text:'',x:8,y:12,size:56,color:'#ffffff'},at:new Date().toISOString()}]};
+      const asset={id:randomUUID(),title:target?(job.planItem?.purpose||`${target.title} · 修改图`):(args.title||'新作品'),x:80+(canvasSlot%4)*430,y:100+Math.floor(canvasSlot/4)*650,source:{jobId:job.id,planItemId:job.planItem?.id||null,batchId:job.batchId||null,planOrder:job.planItem?.order||null,operation:name,designMode:job.planItem?.designMode||null,textIntent,referenceIds:referenceIds.filter(id=>project.uploads.some(u=>u.id===id)),assetIds:[...(target?[target.id]:[]),...referenceIds.filter(id=>project.assets.some(a=>a.id===id))],...(target?{parentAssetId:target.id,parentVersionIndex:target.versions.length-1}:{})},versions:[{image,layer:{text:'',x:8,y:12,size:56,color:'#ffffff'},at:new Date().toISOString()}]};
       stageAsset(asset,bytes.length);
       writeFileSync(path.join(dataDir,'media',filename),bytes,{mode:0o600,flush:true});
       rememberVisuals(project,args.observations,new Set(uncached));

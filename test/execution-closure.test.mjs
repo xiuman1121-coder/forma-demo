@@ -211,3 +211,26 @@ test('换画幅重排保留来源但不把变形目标发送为底图',async()=>
   assert.equal(ctx.project.assets.at(-1).source.parentAssetId,assetId);
  }finally{ctx.close()}
 });
+
+test('方版保留非方版式供理解，仅发送商品给绘图模型',async()=>{
+ const product='cup',style='poster';
+ let payload;
+ const ctx=await setup({selected:[product,style],planned:false,text:'图一商品，参考图二做一张1:1',fetcher:async(url,opt)=>{
+  const body=JSON.parse(opt.body);
+  if(url.includes('volces')){
+   payload=body;
+   const {squareFixture}=await import('./image-fixture.mjs');
+   return {ok:true,json:async()=>({data:[{b64_json:(squareFixture(path.join(base,'dist/assets/a.png'),path.join(ctx.dir,'sq.png')),readFileSync(path.join(ctx.dir,'sq.png'))).toString('base64')}]})};
+  }
+  if(!body.tools)return reply({content:JSON.stringify({decision:{operation:'generate',relation:'new',materialRoles:{productIds:[product],styleIds:[style]}},mode:'generate',designMode:'layout_transfer',deliverySpec:{aspectRatio:'1:1'},items:[{referenceIds:[product,style]}]})});
+  return reply(body.messages.some(m=>m.role==='tool')?{content:'完成'}:toolCall('create_image',{title:'方版',prompt:'上方标题，右侧两个圆形特写，商品自然比例',reference_ids:[product,style],aspect_ratio:'1:1',text_mode:'none'}));
+ }});
+ try{
+  writeFileSync(path.join(ctx.dir,'media','b.png'),readFileSync(path.join(base,'dist/assets/b.png')));
+  ctx.project.uploads.push({id:product,role:'product',kind:'image',url:'/media/b.png'},{id:style,kind:'image',url:original});
+  await ctx.run();
+  assert.equal(payload?.image.length,1);
+  assert.ok(payload.image[0].endsWith(readFileSync(path.join(base,'dist/assets/b.png')).toString('base64')));
+  assert.deepEqual(ctx.project.assets.at(-1).source.referenceIds,[product,style]);
+ }finally{ctx.close()}
+});

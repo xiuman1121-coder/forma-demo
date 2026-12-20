@@ -21,6 +21,13 @@ export function requestedImageSize(text){
 
 export function imageDimensions(bytes){
  if(bytes.length>=24&&bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return {width:bytes.readUInt32BE(16),height:bytes.readUInt32BE(20)};
+ if(bytes.length>=30&&bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP'){
+  switch(bytes.toString('ascii',12,16)){
+   case 'VP8X':return {width:1+bytes.readUIntLE(24,3),height:1+bytes.readUIntLE(27,3)};
+   case 'VP8 ':return {width:bytes.readUInt16LE(26)&16383,height:bytes.readUInt16LE(28)&16383};
+   case 'VP8L':return {width:1+(bytes.readUInt32LE(21)&16383),height:1+((bytes.readUInt32LE(21)>>>14)&16383)};
+  }
+ }
  if(bytes.length<4||bytes[0]!==0xff||bytes[1]!==0xd8)return null;
  let offset=2;
  while(offset+4<bytes.length){
