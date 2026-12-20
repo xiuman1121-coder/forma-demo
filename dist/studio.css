@@ -221,3 +221,18 @@ aside{background:white;border-color:var(--line);padding:14px 16px 16px}
 .opening-project .app-body::before{content:"";position:fixed;inset:0 auto auto 0;width:100%;height:2px;background:var(--ink);z-index:40;transform-origin:left;animation:project-load 2s ease-out both;pointer-events:none}
 @keyframes project-load{from{transform:scaleX(.05)}to{transform:scaleX(.9)}}
 @media(prefers-reduced-motion:reduce){.opening-project .app-body::before{animation:none}}
+
+/* Selection controls sit outside the scaled canvas. */
+#editor{gap:2px;padding:4px 5px;border:1px solid #00000012;border-radius:13px;box-shadow:0 2px 5px #00000006,0 7px 22px #0000000d;overflow:visible}
+#editor span{display:flex;align-items:center;padding:0 11px 0 8px;margin-right:3px;height:18px;border-right:1px solid var(--line);font-size:12px;color:var(--secondary);font-variant-numeric:tabular-nums}
+#editor button{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 9px;border:none;border-radius:8px;background:transparent;color:var(--ink);font-size:13px;font-weight:500}
+#editor button:enabled:hover{background:var(--hover)}
+#editor #remove-selected:enabled:hover{color:#b42318;background:#fff2f0}
+.art.selected.multi-selection{border-color:#dedee0}
+#selection-outline{border-width:1.5px}
+#work-composer #uploads:has(.canvas-ref){gap:6px;padding:3px 2px 7px;max-height:108px;scrollbar-width:thin}
+#work-composer .attachment:has(.canvas-ref){flex:0 0 calc(50% - 3px);min-width:0;margin:0}
+#work-composer #uploads .canvas-ref{width:100%;max-width:none;font-size:12px;border-radius:8px;gap:5px;padding:4px 21px 4px 4px;height:30px;border-color:var(--line)}
+#work-composer #uploads .canvas-ref img{flex:none;width:20px;height:20px;border-radius:4px}
+#work-composer #uploads .canvas-ref+button[data-remove]{top:5px;right:2px;background:transparent;color:var(--secondary);border:none;height:20px;width:20px}
+#work-composer #uploads .canvas-ref+button[data-remove]:hover{background:var(--hover);color:var(--ink)}

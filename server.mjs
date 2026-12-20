@@ -16,7 +16,7 @@ import {createDebugTrace} from './backend/debug-trace.mjs';
 import {ensureCreativeTasks} from './backend/task-context.mjs';
 import {resolvePendingAction,transitionPendingAction} from './backend/pending-action.mjs';
 import {zipFiles} from './backend/zip.mjs';
-import {createAuth,loginPage} from './backend/auth.mjs';
+import {createAuth,loginPage,escapeHtml} from './backend/auth.mjs';
 const defaultBase=path.dirname(fileURLToPath(import.meta.url));
 export function createApp({base=defaultBase,dataDir=path.join(base,'.private'),env=readEnv(path.join(base,'.env.local')),port=4173,fetcher=fetch}={}){
 const root=path.join(base,'dist'),controllers=new Map();
@@ -61,6 +61,9 @@ for(const job of state.jobs)if(job.status==='running'||job.status==='pending'&&!
  }
  if(before!==JSON.stringify(state))store.save(state);
 }
+const timestamp=value=>{const parsed=Date.parse(value||'');return Number.isFinite(parsed)?parsed:0};
+const lastConversationAt=project=>(project.jobs||[]).reduce((latest,job)=>Math.max(latest,timestamp(job.startedAt)),timestamp(project.createdAt));
+const orderedProjects=()=>store.live().filter(p=>p.messages?.length||p.uploads?.length||p.assets?.length).sort((a,b)=>lastConversationAt(b)-lastConversationAt(a)||a.id.localeCompare(b.id));
 function access(state){
 const persist=()=>{state.version=randomUUID();store.save(state);revision=randomUUID()};
 function rememberCanvas(entry){
@@ -99,9 +102,7 @@ function applyCanvas({ids,group,positions}){
  state.removedAssets=state.removedAssets.filter(entry=>entry.group!==group);
  return {ids:restored.map(entry=>entry.asset.id)};
 }
-const timestamp=value=>{const parsed=Date.parse(value||'');return Number.isFinite(parsed)?parsed:0};
-const lastConversationAt=project=>(project.jobs||[]).reduce((latest,job)=>Math.max(latest,timestamp(job.startedAt)),timestamp(project.createdAt));
-const snapshot=(current=state)=>({revision,readOnly:current!==state,ownerId:state.id,backgroundBusy:state.jobs.some(j=>j.status==='running'),project:Object.fromEntries(Object.entries(current).filter(([k])=>!['archived','trash','removedAssets','canvasUndo','canvasRedo'].includes(k))),projects:store.live().filter(p=>p.messages?.length||p.uploads?.length||p.assets?.length).sort((a,b)=>lastConversationAt(b)-lastConversationAt(a)||a.id.localeCompare(b.id)).map(p=>({id:p.id,running:p.jobs.some(j=>j.status==='running'),title:p.title||'未命名项目',cover:p.assets?.at(-1)?.versions.at(-1)?.image||p.uploads?.find(u=>u.previewUrl||u.url)?.previewUrl||p.uploads?.find(u=>u.url)?.url,createdAt:p.createdAt||p.jobs?.[0]?.startedAt||p.assets?.[0]?.versions?.[0]?.at||null})),undoAssetsAvailable:!!state.canvasUndo.at(-1)?.group,canUndoCanvas:!!state.canvasUndo.length,canRedoCanvas:!!state.canvasRedo.length,budget:budget.snapshot(),configured:{brain:!!env.ZHIPU_API_KEY,image:!!env.ARK_API_KEY}});
+const snapshot=(current=state)=>({revision,readOnly:current!==state,ownerId:state.id,backgroundBusy:state.jobs.some(j=>j.status==='running'),project:Object.fromEntries(Object.entries(current).filter(([k])=>!['archived','trash','removedAssets','canvasUndo','canvasRedo'].includes(k))),projects:orderedProjects().map(p=>({id:p.id,running:p.jobs.some(j=>j.status==='running'),title:p.title||'未命名项目',cover:p.assets?.at(-1)?.versions.at(-1)?.image||p.uploads?.find(u=>u.previewUrl||u.url)?.previewUrl||p.uploads?.find(u=>u.url)?.url,createdAt:p.createdAt||p.jobs?.[0]?.startedAt||p.assets?.[0]?.versions?.[0]?.at||null})),undoAssetsAvailable:!!state.canvasUndo.at(-1)?.group,canUndoCanvas:!!state.canvasUndo.length,canRedoCanvas:!!state.canvasRedo.length,budget:budget.snapshot(),configured:{brain:!!env.ZHIPU_API_KEY,image:!!env.ARK_API_KEY}});
 return {persist,rememberCanvas,applyCanvas,recordGeneration,snapshot};
 }
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.zip':'application/zip'};
@@ -336,7 +337,15 @@ const server=http.createServer(async(req,res)=>{
     return res.end(jpeg);
    }catch{ /* Fall back to the original if the platform codec is unavailable. */ }
   }
-  const bytes=await readFile(target);
+  let bytes=await readFile(target);
+  if(target===path.join(root,'studio.html')){
+   // Render the sidebar with the authenticated page, before the full project loads.
+   const rows=orderedProjects().slice(0,8).map(p=>{
+    const title=escapeHtml(p.title||'未命名项目');
+    return `<button data-project="${escapeHtml(p.id)}" title="${title}">${title}</button>`;
+   }).join('');
+   bytes=bytes.toString().replace('<div id="recent"></div>',()=>`<div id="recent">${rows}</div>`);
+  }
   res.writeHead(200,{'Content-Type':types[path.extname(target)]||'application/octet-stream','X-Content-Type-Options':'nosniff','Cache-Control':media&&!download?'private, max-age=86400, immutable':'no-store',...(download?{'Content-Disposition':`attachment; filename=forma-design${path.extname(target)}`}:{})});res.end(bytes);
  }catch(e){json(400,{error:e.code==='ENOENT'?'文件不存在':e.message})}
 });
