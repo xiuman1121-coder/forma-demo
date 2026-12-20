@@ -18,3 +18,18 @@ test('reject invalid layers, geometry, image sizes and paths',async()=>{
  assert.throws(()=>editLayers({...doc,width:9},edits,data));
  await assert.rejects(separate('.', '/media/../server.mjs'));
 });
+
+import {snapMove,gaps} from '../dist/alignment.js';
+test('layer snapping uses document origin and gives exact neighbour distances',()=>{
+ const a={left:5,right:25,top:3,bottom:23},b={left:50,right:70,top:0,bottom:20};
+ const moved=snapMove([a],[b],0,0,1,false,0);
+ assert.equal(moved.y,-3);
+ assert.equal(moved.guides[0].axis,'top');
+ assert.equal(snapMove([a],[b],0,0,1,true,0).y,0);
+ assert.deepEqual(gaps(a,[b,{...b,left:80,right:100}]).map(g=>g.length),[25]);
+});
+test('font settings survive save and invalid options fail',()=>{
+ const text={...edits[1],font:'serif',weight:700,align:'center'};
+ assert.equal(editLayers(doc,[edits[0],text],data).layers.items[1].font,'serif');
+ assert.throws(()=>editLayers(doc,[edits[0],{...text,font:'bad'}],data));
+});

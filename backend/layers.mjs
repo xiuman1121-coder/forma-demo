@@ -51,7 +51,9 @@ export function editLayers(doc,edits,data){
   const next={...item,dx,dy,scale,visible};
   if(item.kind==='text'){
    if(typeof copy!=='string'||copy.length>512||!/^#[a-f0-9]{6}$/i.test(tint))throw Error('文字内容无效');
-   Object.assign(next,{copy,tint});
+   const {font='sans-serif',weight=0,align='left'}=edits[index];
+   if(!['sans-serif','serif','monospace'].includes(font)||![0,400,500,700].includes(weight)||!['left','center','right'].includes(align))throw Error('字体设置无效');
+   Object.assign(next,{copy,tint,font,weight,align});
   }
   return next;
  });

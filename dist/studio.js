@@ -1,7 +1,8 @@
-import {layerEditor} from './layers.js';
+import {place} from './placement.js';
+import {layerEditor,measures} from './layers.js';
 import {downloadAssets} from './download.js';
 let downloadProgress='';
-import {snapMove} from './alignment.js';
+import {snapMove,gaps} from './alignment.js';
 import {namedRefs,readableText} from './reference-names.js';
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let automatic=new Set();
@@ -159,7 +160,7 @@ const placeholders=canvasPlaceholders(p);const planned=p.jobs.at(-1)?.plan?.item
 $('#send').disabled ||= !$('#prompt').value.trim()&&!refs.size;
 $('#recent').innerHTML=(state.projects||[]).slice(0,8).map(p=>`<button data-project="${p.id}" class="${view==='work'&&p.id===state.project.id?'active':''}" ${view==='work'&&p.id===state.project.id?'aria-current="page"':''} title="${esc(p.title||'未命名项目')}">${esc(p.title||'未命名项目')}</button>`).join('');if(view==='projects'||view==='materials')renderLibrary();
 const markup=p.assets.map(a=>{const v=a.versions.at(-1),l=v.layer;return `<article class="art ${selectedIds.has(a.id)?'selected':''} ${selectedIds.size>1?'multi-selection':''}" data-id="${a.id}" style="left:${a.x}px;top:${Math.max(160,a.y)}px"><div class="art-title">${esc(a.title)}</div><div class="picture"><img loading="lazy" decoding="async" data-original="${esc(v.image)}" src="${esc(canvasSrc(v.image))}" draggable="false"><div class="overlay" style="left:${l.x}%;top:${l.y}%;font-size:${l.size/3}px;color:${l.color}">${esc(l.text)}</div></div></article>`}).join('')+placeholders;
- if(markup!==canvasMarkup||dragging||$('#canvas').querySelector('.selected')){$('#canvas').innerHTML=markup;canvasMarkup=markup}
+ if(!document.querySelector('.layer-stage,.splitting')&&(markup!==canvasMarkup||dragging||$('#canvas').querySelector('.selected'))){$('#canvas').innerHTML=markup;canvasMarkup=markup}
  $('#canvas').style.height=Math.max(2400,...[...$('#canvas').children].map(card=>card.offsetTop+900))+'px';
  maybeFitPlan(p);positionSelectionToolbar()}
 function positionSelectionToolbar(){
@@ -184,22 +185,59 @@ function positionSelectionToolbar(){
   outline.style.left=left-box.left+'px';outline.style.top=top-box.top+'px';outline.style.width=right-left+'px';outline.style.height=bottom-top+'px'}
 }
 const downloadLabel='<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>下载';
-function openLayers(){
- const asset=state.project.assets.find(a=>selectedIds.has(a.id));
- if(!asset||selectedIds.size!==1||active())return;
+let layerMode=false;
+function protectCanvas(e){
+ if(!layerMode||e.target.closest('#layer-bar,.layer-stage,#plus,#minus')||e.target.id==='viewport')return;
+ if(e.type==='pointerdown')$('#layer-bar .close')?.click();
+ e.stopImmediatePropagation();
+ if(layerMode)e.preventDefault();
+}
+for(const event of ['pointerdown','click','submit'])document.addEventListener(event,protectCanvas,true);
+
+async function openLayers(){
+ let asset=state.project.assets.find(a=>selectedIds.has(a.id));
+ if(!asset||selectedIds.size!==1||active()||layerMode||mutating)return;
  const projectId=state.project.id;
+ layerMode=true;epoch++;
+ document.body.classList.add('layer-mode');
+ const finish=()=>{
+  layerMode=false;
+  document.body.classList.remove('layer-mode');
+  render();editor();
+ };
  async function update(path,source,edits,data){
   if(projectId!==state.project.id||state.project.assets.find(a=>a.id===source.id)?.versions.at(-1).image!==source.versions.at(-1).image)throw Error('作品已更新，请重新打开图层');
   if(!await action(path,{id:source.id,edits,data}))throw Error($('#error').textContent||'操作失败');
   const result=state.project.assets.find(a=>a.id===state.layerAssetId);
   selected=result.id;selectedIds=new Set([selected]);
-  syncSelection();render();editor();
-  document.querySelector('.art.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  syncSelection();
   return result;
  }
- layerEditor(asset,()=>update('separate',asset),(...args)=>update('save-layers',...args));
+ try{
+  if(!asset.versions.at(-1).layers){
+   const cards=[...document.querySelectorAll('.art[data-id]')];
+   const source=cards.find(c=>c.dataset.id===asset.id);
+   const img=source.querySelector('img');
+   const existing=cards.map(c=>({x:c.offsetLeft,y:c.offsetTop,h:c.offsetHeight}));
+   const {x,y}=place(existing,img.naturalWidth+':'+img.naturalHeight);
+   const pending=document.createElement('article');
+   pending.className='art art-placeholder splitting';
+   pending.style.cssText=`left:${x}px;top:${y}px;height:${source.offsetHeight}px`;
+   pending.innerHTML='<div class="split-wait"><img alt=""><span role="status">正在拆分图层</span></div>';
+   pending.querySelector('img').src=img.src;
+   $('#canvas').append(pending);
+   pending.scrollIntoView({block:'nearest',inline:'nearest'});
+   try{asset=await update('separate',asset)}finally{pending.remove()}
+   canvasMarkup='';render();editor();
+  }
+  const host=document.querySelector('.art.selected .picture');
+  const doc=asset.versions.at(-1).layers;
+  host.style.aspectRatio=doc.width+'/'+doc.height;
+  host.scrollIntoView({block:'nearest',inline:'nearest'});
+  await layerEditor(asset,host,(...args)=>update('save-layers',...args),finish);
+ }catch(e){finish();$('#error').textContent=e.message}
 }
-function editor(){const toolbar=$('#editor');if(!selectedIds.size||state?.readOnly){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span>${selectedIds.size===1?`<button type="button" id="split-layers" ${active()?'disabled':''}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>${state.project.assets.find(a=>selectedIds.has(a.id))?.versions.at(-1).layers?'编辑图层':'图层分离'}</button>`:''}<button type="button" id="download-selected" aria-label="下载已选作品">${downloadLabel}</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14m-9 4v7m4-7v7"/></svg>删除</button>`;if($('#split-layers'))$('#split-layers').onclick=openLayers;$('#download-selected').onclick=downloadSelected;if(downloadProgress)showDownloadProgress(downloadProgress);$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
+function editor(){const toolbar=$('#editor');if(!selectedIds.size||state?.readOnly){toolbar.hidden=true;$('#selection-outline').hidden=true;return}toolbar.innerHTML=`<span>${selectedIds.size} 张已选</span>${selectedIds.size===1?`<button type="button" id="split-layers" ${active()?'disabled':''}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>拆分图层</button>`:''}<button type="button" id="download-selected" aria-label="下载已选作品">${downloadLabel}</button><button type="button" id="remove-selected" aria-label="从画布移除已选作品"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14m-9 4v7m4-7v7"/></svg>删除</button>`;if($('#split-layers'))$('#split-layers').onclick=openLayers;$('#download-selected').onclick=downloadSelected;if(downloadProgress)showDownloadProgress(downloadProgress);$('#remove-selected').onclick=removeSelected;positionSelectionToolbar()}
 let toastTimer;
 async function changeCanvas(path,body={}){
  if(!state||active()||mutating||submitting||uploading||dragging)return;
@@ -263,7 +301,7 @@ $('#delete-confirm').addEventListener('close',()=>{pendingDeleteId='' });
 $('#undo-canvas').onclick=()=>changeCanvas('undo-canvas');
 $('#redo-canvas').onclick=()=>changeCanvas('redo-canvas');
 document.addEventListener('keydown',event=>{
- if(view!=='work'||!state||event.isComposing||event.defaultPrevented||event.altKey||$('dialog[open]')||event.target.closest('input,textarea,select,[contenteditable]'))return;
+ if(layerMode||view!=='work'||!state||event.isComposing||event.defaultPrevented||event.altKey||$('dialog[open]')||event.target.closest('input,textarea,select,[contenteditable]'))return;
  if(event.key==='Delete'||event.key==='Backspace'){
   if(selectedIds.size){event.preventDefault();if(!event.repeat)removeSelected()}
  }else if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='z'){
@@ -481,7 +519,9 @@ async function uploadFiles(files){
 $('#file').onchange=e=>{const files=Array.from(e.target.files);e.target.value='';uploadFiles(files)};
 $('#chat').ondragover=e=>{e.preventDefault();$('#chat').classList.add('drag-over')};$('#chat').ondragleave=()=>$('#chat').classList.remove('drag-over');$('#chat').ondrop=e=>{e.preventDefault();$('#chat').classList.remove('drag-over');uploadFiles(Array.from(e.dataTransfer.files))};
 $('#prompt').onpaste=e=>{const files=Array.from(e.clipboardData.files);if(files.length){e.preventDefault();uploadFiles(files)}};
-$('#canvas').onclick=e=>{const retry=e.target.closest('[data-retry-job]');if(retry){if(!active()&&!mutating)action('continue-plan',{jobId:retry.dataset.retryJob,itemId:retry.dataset.item,requestId:crypto.randomUUID()});return}if(e.target.closest('.art-placeholder'))return;if(suppressCanvasClick){suppressCanvasClick=false;return}if(dragging)return;const art=e.target.closest('.art');if(art){const id=art.dataset.id;if(e.shiftKey||e.metaKey||e.ctrlKey){if(selectedIds.has(id))selectedIds.delete(id);else selectedIds.add(id)}else selectedIds=new Set([id]);selected=selectedIds.has(id)?id:[...selectedIds].at(-1)||''}else{selected='';selectedIds.clear()}syncSelection();render();editor()};
+$('#canvas').onclick=e=>{const retry=e.target.closest('[data-retry-job]');if(retry){if(!active()&&!mutating)action('continue-plan',{jobId:retry.dataset.retryJob,itemId:retry.dataset.item,requestId:crypto.randomUUID()});return}if(e.target.closest('.art-placeholder'))return;if(suppressCanvasClick){suppressCanvasClick=false;return}if(dragging)return;const art=e.target.closest('.art'),picture=document.elementFromPoint(e.clientX,e.clientY)?.closest('.picture');if(art){const id=art.dataset.id;if(e.shiftKey||e.metaKey||e.ctrlKey){if(selectedIds.has(id))selectedIds.delete(id);else selectedIds.add(id)}else selectedIds=new Set([id]);selected=selectedIds.has(id)?id:[...selectedIds].at(-1)||''}else{selected='';selectedIds.clear()}syncSelection();render();editor();
+ if(art&&selectedIds.size===1&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&picture&&state.project.assets.find(a=>a.id===selected)?.versions.at(-1).layers)openLayers()
+};
 $('#canvas').onpointerdown=e=>{
  if(e.button!==0||e.target.closest('.art-placeholder'))return;
  const art=e.target.closest('.art[data-id]');
@@ -509,6 +549,14 @@ $('#canvas').onpointerdown=e=>{
     line.style[vertical?'height':'width']=(end-start)+'px';
     $('#canvas').append(line);guides.push(line);
    }
+   const moved={};
+   for(const k of ['left','right','top','bottom']){
+    const edge=k==='left'||k==='top'?Math.min:Math.max;
+    moved[k]=edge(...group.map(r=>r[k]))+(['left','right'].includes(k)?move.x:move.y);
+   }
+   const marks=document.createElement('div');
+   measures(marks,gaps(moved,others));
+   for(const mark of [...marks.children]){$('#canvas').append(mark);guides.push(mark)}
    positionSelectionToolbar();
   };
   art.onpointerup=art.onpointercancel=art.onlostpointercapture=async ev=>{
@@ -536,7 +584,7 @@ $('#viewport').addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey)return;e.p
 $('#viewport').addEventListener('scroll',positionSelectionToolbar);
 window.addEventListener('resize',positionSelectionToolbar);
 $('#canvas').addEventListener('load',()=>{if(selectedIds.size)positionSelectionToolbar()},true);
-async function refresh(){if(mutating||uploading||dragging||authRedirecting)return;const version=epoch;try{const params=new URLSearchParams();
+async function refresh(){if(layerMode||mutating||uploading||dragging||authRedirecting)return;const version=epoch;try{const params=new URLSearchParams();
  if(state?.revision)params.set('since',state.revision);
  const id=state?.project.id||sessionStorage.getItem('forma-current');
  if(id)params.set('project',id);
